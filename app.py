@@ -5692,7 +5692,7 @@ TUTORIAL_STEPS = [
             "<ul>"
             "<li><b>Galveno rādītāju dinamika:</b> skatieties uz attālumu starp <b>zilo līniju (T)</b> un <b>persiku līniju (OE)</b> — jo augstāk T virs OE, jo lielāka peļņa. Augšā pa labi pārslēdzams uz <i>Uzkrājošie rādītāji</i>.</li>"
             "<li><b>Apakšējie grafiki:</b> punktētās līnijas rāda ilgtermiņa trendu (vai produktivitāte un algu atdeve uzlabojas).</li>"
-            "<li><b>Poga "Pieprasīt eksperta ieteikumus" zem grafikiem:</b> sistēma aprēķina nepieciešamo realizācijas apjomu (<b>S</b>) lūzuma punktam un dod konkrētas vadības rekomendācijas.</li>"
+            "<li><b>Poga 'Pieprasīt eksperta ieteikumus' zem grafikiem:</b> sistēma aprēķina nepieciešamo realizācijas apjomu (<b>S</b>) lūzuma punktam un dod konkrētas vadības rekomendācijas.</li>"
             "</ul>"
         ),
     },
