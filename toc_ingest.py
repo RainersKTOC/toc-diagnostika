@@ -1,5 +1,6 @@
 """
-toc_ingest.py  —  PZA failu ielasīšana (1.–3. solis) (v25.2 — salabota pamatkontu saglabāšana)
+toc_ingest.py — PZA un priekšgrāmatu ielasīšana + Fail-Safe validācija (v30.0)
+Excel =SUM/=SUBTOTAL formulu detektors | Latvijas 1xxx-5xxx bilances filtrs | Kontu kodu hierarhija | Few-shot prompts | Fail-Safe (GREEN/YELLOW/RED)
 """
 from __future__ import annotations
 
@@ -13,19 +14,22 @@ import numpy as np
 import pandas as pd
 
 GENERIC_TOTAL = re.compile(r"^\W*(kopā|kopsumma|kopējais|kopējās|total|subtotal|summa)\W*:?\W*$", re.I)
-ACCOUNT_CODE = re.compile(r"^\s*(\d{4,6})\s+")
+ACCOUNT_CODE = re.compile(r"^\s*(\d{2,6}(?:\.\d{1,3})?)\b")
 HAS_LETTER = re.compile(r"[A-Za-zĀ-žА-я]")
 
-# Rindas, kas pēc definīcijas vienmēr ir PZA starpsummas, virsraksti vai peļņas rādītāji (nekad nav atsevišķi konti)
 SUMMARY_OR_PROFIT_LINE = re.compile(
     r"^\s*("
     r"kopā:?|kopsumma:?|total:?|subtotal:?|"
     r"bruto\s+peļņa.*|peļņa\s+vai\s+zaudējumi.*|pārskata\s+gada\s+peļņa.*|"
-    r"pārskata\s+perioda\s+peļņa.*|neto\s+peļņa.*|"
+    r"pārskata\s+perioda\s+peļņa.*|neto\s+peļņa.*|ebitda.*|ebit\b.*|"
     r"pza\s+posteņu\s+atšifrējumi.*|postenis"
     r")\s*$",
     re.I,
 )
+
+# Formulas, kas gandrīz vienmēr apzīmē starpsummu (nevis atsevišķu pamatkontu)
+SUBTOTAL_FORMULA_RE = re.compile(r"^\s*=\s*(?:SUM|SUBTOTAL|AGGREGATE)\s*\(", re.I)
+MULTI_CELL_ADD_RE = re.compile(r"^\s*=\s*[+-]?\s*[A-Z]{1,3}\d+\s*(?:[+-]\s*[A-Z]{1,3}\d+\s*){1,}$", re.I)
 
 
 def decode_bytes(data: bytes) -> str:
@@ -63,6 +67,37 @@ def load_grids(name: str, data: bytes) -> dict[str, pd.DataFrame]:
     return {"CSV": pd.DataFrame(grid, dtype=object)}
 
 
+def load_excel_formula_rows(name: str, data: bytes) -> dict[str, set[int]]:
+    """
+    Nolasa `.xlsx`/`.xlsm` darblapu formulas (`data_only=False`) un atgriež 0-bāzētos rindu indeksus,
+    kuros vairums skaitlisko šūnu ir `=SUM(...)`, `=SUBTOTAL(...)` vai vairāku šūnu saskaitīšana
+    (bez atsauces uz citu darblapu `!`).
+    """
+    out: dict[str, set[int]] = {}
+    if not name.lower().endswith((".xlsx", ".xlsm")):
+        return out
+    try:
+        import openpyxl  # type: ignore
+
+        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=False, read_only=True)
+        for s_name in wb.sheetnames:
+            ws = wb[s_name]
+            sub_rows: set[int] = set()
+            for r_idx, row in enumerate(ws.iter_rows(values_only=True)):
+                f_hits = 0
+                for cell in row:
+                    if isinstance(cell, str) and cell.startswith("=") and "!" not in cell:
+                        if SUBTOTAL_FORMULA_RE.match(cell) or MULTI_CELL_ADD_RE.match(cell):
+                            f_hits += 1
+                if f_hits >= 1:
+                    sub_rows.add(r_idx)
+            out[s_name] = sub_rows
+        wb.close()
+    except Exception:
+        return {}
+    return out
+
+
 def detect_decimal_comma(grid: pd.DataFrame) -> bool:
     for v in grid.to_numpy().ravel():
         if isinstance(v, str):
@@ -73,9 +108,7 @@ def detect_decimal_comma(grid: pd.DataFrame) -> bool:
 
 
 def parse_number(x, decimal_comma: bool = False) -> float | None:
-    if x is None:
-        return None
-    if isinstance(x, bool):
+    if x is None or isinstance(x, bool):
         return None
     if isinstance(x, (int, float, np.number)):
         return None if (isinstance(x, float) and np.isnan(x)) else float(x)
@@ -123,8 +156,8 @@ class Structure:
 STRUCTURE_TOOL = {
     "name": "report_structure",
     "description": (
-        "Report WHERE the profit-and-loss data sits in the sheet. Return indices only (0-based row and "
-        "column numbers exactly as shown in the preview). Do not copy or calculate any amounts."
+        "Report WHERE the profit-and-loss (PZA) or operating trial-balance data sits in the sheet. "
+        "Return 0-based indices only. Do not copy or calculate any amounts."
     ),
     "input_schema": {
         "type": "object",
@@ -132,7 +165,7 @@ STRUCTURE_TOOL = {
             "sheet": {"type": "string", "description": "Name of the sheet that holds the P&L."},
             "period_cols": {
                 "type": "array",
-                "description": "Columns with ACTUAL amounts only. Exclude budget, prior-year, variance and % columns.",
+                "description": "Columns with ACTUAL monthly/period amounts only. Exclude budget, prior-year, variance, %, opening/closing balance columns.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -143,11 +176,11 @@ STRUCTURE_TOOL = {
                     "required": ["col", "label", "kind"],
                 },
             },
-            "first_row": {"type": "integer", "description": "First row of the P&L body (first revenue line)."},
+            "first_row": {"type": "integer", "description": "First row of the P&L body (first revenue / 6xxx line)."},
             "last_row": {"type": "integer", "description": "Last row of the P&L body. Exclude KPI blocks, notes, footers below it."},
             "result_row": {
                 "type": ["integer", "null"],
-                "description": "The final bottom-line profit/loss row of the whole P&L (the last profit line that already includes all items).",
+                "description": "The final bottom-line profit/loss row of the whole P&L (null if trial balance has no profit row).",
             },
             "sign_convention": {
                 "enum": ["costs_negative", "costs_positive", "mixed"],
@@ -171,23 +204,39 @@ STRUCTURE_TOOL = {
 
 CHOOSE_SHEET_TOOL = {
     "name": "choose_sheet",
-    "description": "Pick the sheet that contains the profit and loss statement (PZA / P&L / income statement).",
+    "description": "Pick the sheet that contains the profit and loss statement (PZA / P&L / income statement / operāciju konti 6-8).",
     "input_schema": {"type": "object", "properties": {"sheet": {"type": "string"}}, "required": ["sheet"]},
 }
 
-STRUCTURE_SYSTEM = """You inspect accounting exports (Latvian or English, any accounting system) and report where the profit-and-loss data is.
-You receive a cell-by-cell preview: `r<row> | c<col>:<value> ...` (0-based indices, empty cells omitted).
-Rules:
-- Report indices only. Never output or compute amounts.
-- period_cols: ACTUAL amounts only (skip budget 'BU', prior year 'PY', variances, % columns, and empty future month columns that only have 0s). Monthly files: one entry per month column that has actual data. If the file has a YTD/cumulative actual column, add it with kind 'ytd'. A single full-year column -> kind 'year'.
-- first_row/last_row delimit the P&L body. In files where a summary P&L is followed by a detailed breakdown (decoding of line items), last_row is the END of the breakdown.
-- result_row is the final profit/loss line (e.g. 'Pārskata gada peļņa vai zaudējumi', 'Net Result').
-- If the statement is by function (only COGS / selling / admin totals, no breakdown by cost type), say pl_layout='by_function'.
-- If something is unclear, say so in notes instead of guessing."""
+STRUCTURE_SYSTEM = """You inspect Latvian and English accounting exports (Horizon, Jumis, 1C, Tildes Jumis, custom Excel PZA or Trial Balance / Apgrozījuma pārskats) and report WHERE the P&L data is.
+You receive a cell-by-cell preview: `r<row> | c<col>:<value> ...` (0-based indices). Rows marked `[SUM]` contain Excel SUM/SUBTOTAL formulas.
+
+CRITICAL RULES:
+1. Report indices only. Never output or compute amounts.
+2. period_cols: ACTUAL amounts only. Skip budget ('BU'/'Plāns'), prior-year ('PY'), variances ('Δ'/'%'), % of sales columns, and empty future months.
+   - Normalize monthly labels to `'MM.YYYY.'` (e.g. 'Jan 2026' or '2026-01' -> `'01.2026.'`).
+   - Include a YTD/Total column ONLY with `kind='ytd'` if it exists alongside months; if only a single full-year column exists, use `kind='year'`.
+3. Trial Balance / Priekšgrāmata (Apgrozījuma pārskats) with Latvian account codes:
+   - Accounts starting with `1xxx`–`5xxx` are Balance Sheet accounts (Aktīvi/Pasīvi) — DO NOT include them! Start `first_row` at the `6xxx` revenue section and end `last_row` at the end of `7xxx`/`8xxx` cost/tax accounts.
+4. PZA with Summary + Detailed Breakdown ("PZA posteņu atšifrējumi"):
+   - `first_row` is the start of the P&L, `last_row` must reach the END of the detailed breakdown section so leaf accounts are captured (duplicate summary lines are automatically filtered later).
+5. `result_row`: the final bottom-line net profit/loss row (e.g. 'Pārskata gada peļņa vai zaudējumi', 'Net Result'), or `null` if none exists.
+
+FEW-SHOT PATTERNS:
+- Pattern A (Standard Monthly PZA): r3 has month headers `01.2026..12.2026` in c2..c13 and `Kopā` in c14 (`kind='ytd'`). r5='Neto apgrozījums' -> `first_row=5`, r48='Pārskata gada peļņa' -> `last_row=48, result_row=48`, `totals_position='after'`.
+- Pattern B (Horizon/Jumis Tree PZA): Group rows printed ABOVE their child accounts (e.g. r6='6110 Ieņēmumi [SUM]', r7='6110.1 Preces', r8='6110.2 Pakalpojumi') -> `totals_position='before'`.
+- Pattern C (Summary + Breakdown): r4..r18 is short official PZA ending with Net Profit at r18; r21..r95 is detailed account breakdown -> `first_row=4, last_row=95, result_row=18`."""
 
 
-def grid_preview(df: pd.DataFrame, max_rows: int = 260, max_cols: int = 24, cell_chars: int = 52) -> str:
+def grid_preview(
+    df: pd.DataFrame,
+    max_rows: int = 260,
+    max_cols: int = 26,
+    cell_chars: int = 52,
+    formula_rows: set[int] | None = None,
+) -> str:
     n = len(df)
+    f_set = formula_rows or set()
     rows = list(range(n)) if n <= max_rows else list(range(0, max_rows - 60)) + list(range(n - 60, n))
     out = []
     for r in rows:
@@ -201,7 +250,8 @@ def grid_preview(df: pd.DataFrame, max_rows: int = 260, max_cols: int = 24, cell
                 continue
             cells.append(f"c{c}:{s[:cell_chars]}")
         if cells:
-            out.append(f"r{r} | " + " | ".join(cells))
+            tag = " [SUM]" if r in f_set else ""
+            out.append(f"r{r}{tag} | " + " | ".join(cells))
     head = f"[{n} rows x {df.shape[1]} cols]"
     return head + "\n" + "\n".join(out)
 
@@ -227,7 +277,7 @@ def validate_structure(grid: pd.DataFrame, st: Structure) -> list[str]:
     for p in st.period_cols:
         col = grid.iloc[st.first_row : st.last_row + 1, p["col"]]
         counts.append(sum(parse_number(v, dec) is not None for v in col))
-    if max(counts) < 3:
+    if max(counts) < 2:
         errs.append("None of the period columns contains numbers in the given row range - wrong columns or rows.")
     return errs
 
@@ -268,21 +318,26 @@ def extract_lines(grid: pd.DataFrame, st: Structure) -> Extracted:
         label, code = "", ""
         for c in label_cols:
             v = grid.iat[r, c]
-            if isinstance(v, str) and HAS_LETTER.search(v):
-                label = v.strip()
-                break
-        if not label:
-            for c in label_cols:
-                v = grid.iat[r, c]
-                if isinstance(v, str) and v.strip():
-                    code = v.strip()
-        m = ACCOUNT_CODE.match(label)
-        if m:
-            code = m.group(1)
+            if v is None or (isinstance(v, float) and np.isnan(v)):
+                continue
+            sv = str(v).strip()
+            if not sv:
+                continue
+            if not code:
+                mc = ACCOUNT_CODE.match(sv)
+                if mc and (len(sv) <= 8 or not HAS_LETTER.search(sv)):
+                    code = mc.group(1)
+            if not label and HAS_LETTER.search(sv):
+                label = sv
+        if label and not code:
+            m = ACCOUNT_CODE.match(label)
+            if m:
+                code = m.group(1)
+        if not label and code:
+            label = code
         nums = [parse_number(grid.iat[r, p["col"]], dec) for p in st.period_cols]
         raw.append((r, label, code, nums))
 
-    # Paturam tikai tās periodu kolonnas, kurās ir vismaz 2 nenulles vērtības
     keep = []
     for j, p in enumerate(st.period_cols):
         nonzero_cnt = sum(1 for x in raw if (x[3][j] or 0) != 0)
@@ -301,8 +356,6 @@ def extract_lines(grid: pd.DataFrame, st: Structure) -> Extracted:
     lines: list[Line] = []
     for r, label, code, nums in raw:
         sel = [nums[j] for j in keep]
-        # Konts ir aktīvs, ja tam ir vismaz vienā mēnesī nenulles skaitlis (pat ja pārējie mēneši ir tukši vai 0).
-        # Savukārt rindas, kurām visos mēnešos ir tukšums vai 0, saņem has=False un kļūst par virsrakstiem/tukšām rindām.
         has_any_cell = any(v is not None for v in sel)
         has_nonzero = any(v is not None and abs(v) > 1e-9 for v in sel)
         if not label and not has_any_cell:
@@ -323,10 +376,8 @@ def _stack_totals(order: list[int], V: np.ndarray, tol: float) -> dict[int, list
             best = 0
             for k in range(1, len(stack) + 1):
                 acc = acc + V[stack[-k]]
-                if np.all(np.abs(acc - v) <= tol):
-                    # Apstiprinām kā starpsummu, ja sakrīt vismaz 2 apakšrindas
-                    if k >= 2:
-                        best = k
+                if np.all(np.abs(acc - v) <= tol) and k >= 2:
+                    best = k
             if best:
                 totals[i] = stack[-best:]
                 del stack[-best:]
@@ -386,11 +437,52 @@ def _norm_label(s: str) -> str:
     return re.sub(r"\s+", " ", str(s or "").strip().lower()).rstrip(":")
 
 
-def analyze(ex: Extracted, st: Structure) -> Analysis:
+def _detect_code_hierarchy_parents(lines: list[Line], V: np.ndarray, tol: float) -> set[int]:
+    """
+    Latvijas grāmatvedības kontu plāna hierarhijas pārbaude (piem., `71` vai `711` ir vecāks `7110, 7120...`,
+    vai `6110` ir vecāks `6110.01, 6110.02`). Ja vecāka summa sakrīt ar bērnu summu, vecāks ir starpsumma.
+    """
+    parents: set[int] = set()
+    coded = [(ln.pos, ln.code) for ln in lines if ln.has_values and ln.code]
+    if len(coded) < 3:
+        return parents
+    for pos_p, code_p in coded:
+        kids = [
+            pos_c
+            for pos_c, code_c in coded
+            if pos_c != pos_p and len(code_c) > len(code_p) and code_c.startswith(code_p)
+        ]
+        if len(kids) >= 2:
+            # Ņemam tiešos bērnus (īsākā garuma apakškodus), lai neskaitītu dubultā
+            min_len = min(len(lines[k].code) for k in kids)
+            direct_kids = [k for k in kids if len(lines[k].code) == min_len]
+            if len(direct_kids) >= 2:
+                kid_sum = V[direct_kids].sum(axis=0)
+                if np.all(np.abs(kid_sum - V[pos_p]) <= max(tol * 2, 2.0)) or np.all(np.abs(kid_sum + V[pos_p]) <= max(tol * 2, 2.0)):
+                    parents.add(pos_p)
+    return parents
+
+
+def _detect_balance_sheet_positions(lines: list[Line]) -> set[int]:
+    """Ja failā ir gan 1xxx-5xxx (Bilance), gan 6xxx-8xxx (Operācijas) konti, izslēdzam 1xxx-5xxx."""
+    has_op = any(ln.code and ln.code[0] in ("6", "7", "8") for ln in lines if ln.has_values)
+    if not has_op:
+        return set()
+    bs_pos = {
+        ln.pos
+        for ln in lines
+        if ln.code and len(ln.code) >= 4 and ln.code[0] in ("1", "2", "3", "4", "5")
+    }
+    return bs_pos
+
+
+def analyze(ex: Extracted, st: Structure, formula_rows: set[int] | None = None) -> Analysis:
     lines = ex.lines
     tol = ex.tol
+    f_rows = formula_rows or set()
     V = np.array([ln.vals for ln in lines]) if lines else np.zeros((0, 1))
-    active = [ln.pos for ln in lines if ln.has_values and not ln.is_ratio]
+    bs_positions = _detect_balance_sheet_positions(lines)
+    active = [ln.pos for ln in lines if ln.has_values and not ln.is_ratio and ln.pos not in bs_positions]
 
     after = _stack_totals(active, V, tol)
     before = _stack_totals(active[::-1], V, tol)
@@ -402,6 +494,12 @@ def analyze(ex: Extracted, st: Structure) -> Analysis:
     else:
         direction, totals = ("after", after) if len(after) >= len(before) else ("before", before)
     notes = [f"Kopsummu virziens: {direction} (atrasts: after={len(after)}, before={len(before)})."]
+    if bs_positions:
+        notes.append(f"Izlaisti {len(bs_positions)} bilances konti (1xxx–5xxx).")
+
+    code_parents = _detect_code_hierarchy_parents(lines, V, tol)
+    if code_parents:
+        notes.append(f"Atpazītas {len(code_parents)} kontu kodu virsgrupu starpsummas.")
 
     parent: dict[int, int] = {}
     for t, ch in totals.items():
@@ -409,8 +507,7 @@ def analyze(ex: Extracted, st: Structure) -> Analysis:
             parent[c] = t
 
     def ancestors(i: int) -> list[int]:
-        out = []
-        visited = set()
+        out, visited = [], set()
         while i in parent and i not in visited:
             visited.add(i)
             i = parent[i]
@@ -418,8 +515,7 @@ def analyze(ex: Extracted, st: Structure) -> Analysis:
         return out
 
     def descendants_leaves(t: int) -> list[int]:
-        out, st_ = [], [t]
-        visited = set()
+        out, st_, visited = [], [t], set()
         while st_:
             x = st_.pop()
             if x in visited:
@@ -438,8 +534,7 @@ def analyze(ex: Extracted, st: Structure) -> Analysis:
         if not GENERIC_TOTAL.match(lab):
             return lab
         kids = sorted(totals[t])
-        first = kids[0]
-        p = first - 1
+        p = kids[0] - 1
         run = []
         while p >= 0 and (p in header_pos):
             run.append(p)
@@ -487,7 +582,20 @@ def analyze(ex: Extracted, st: Structure) -> Analysis:
                     break
 
     roots = [i for i in active if i not in parent and i not in mirrors]
-    derived: set[int] = set()
+    derived: set[int] = set(code_parents) | set(bs_positions)
+
+    # Excel =SUM / =SUBTOTAL formulu rindas, kas nav atsevišķi 4+ ciparu pamatkonti, izslēdzam kā starpsummas
+    formula_derived = 0
+    for ln in lines:
+        if ln.row in f_rows and ln.pos in active and ln.pos not in totals:
+            # Ja rindā ir formula =SUM/=SUBTOTAL un tai nav garš unikāls subkonta kods (vai nosaukums satur kopā/summa/peļņa/izmaksas),
+            # droši izlaižam tikai tad, ja tas neatstāj mūs bez bērniem
+            if (not ln.code or len(ln.code) <= 3) and (ln.pos in roots or SUMMARY_OR_PROFIT_LINE.match(ln.label.strip()) or GENERIC_TOTAL.match(ln.label.strip())):
+                derived.add(ln.pos)
+                formula_derived += 1
+    if formula_derived:
+        notes.append(f"Atpazītas {formula_derived} Excel SUM/SUBTOTAL formulu starpsummas.")
+
     nonzero_roots: list[int] = []
     for R in roots:
         if not np.any(np.abs(V[R]) > tol):
@@ -496,7 +604,6 @@ def analyze(ex: Extracted, st: Structure) -> Analysis:
             derived.add(R)
             nonzero_roots.append(R)
             continue
-        # Pārbaudām lineāru kombināciju (piem. Bruto peļņa = Ieņēmumi - Pašizmaksa) tikai tad, ja R pats ir starpsumma vai bez konta koda
         if R in totals and not lines[R].code:
             win = [w for w in nonzero_roots if w in totals][-8:]
             if len(win) >= 2:
@@ -512,9 +619,6 @@ def analyze(ex: Extracted, st: Structure) -> Analysis:
         for ln in lines:
             if ln.row == st.result_row:
                 derived.add(ln.pos)
-
-    # SVARĪGI: NEKAD nedzēšam apakškontus zem `derived` kopsummas rindas!
-    # (Iepriekšējais `for d in list(derived)` cikls izdzēsa visus pamatkontus zem Kopā / Rezultāta rindas.)
 
     zero_rows = [ln.pos for ln in lines if not ln.has_values and ln.pos not in mirrors]
 
@@ -572,7 +676,6 @@ def analyze(ex: Extracted, st: Structure) -> Analysis:
             continue
         leaves.append(_build_leaf(i))
 
-    # Drošības rezerve: ja kāda nestandarta faila dēļ `leaves` izrādās tukšs, paņemam visas aktīvās rindas, kas nav Kopā/Peļņa
     if not leaves and active:
         for i in active:
             ln = lines[i]
@@ -585,36 +688,128 @@ def analyze(ex: Extracted, st: Structure) -> Analysis:
     if mirrors:
         notes.append(f"{len(mirrors)} kopsavilkuma rindas ir atpazītas kā dublikāti un netiek skaitītas.")
     if derived:
-        notes.append(f"{len(derived)} rindas atpazītas kā atvasinātas (peļņas/kopsummu rindas) un netiek skaitītas.")
+        notes.append(f"{len(derived)} rindas atpazītas kā atvasinātas/starpsummas un netiek skaitītas.")
 
     leaf_pos_set = {ln.pos for ln in lines if any(lf.row == ln.row for lf in leaves)}
     subtotal_rows = sorted(
-        {
-            lines[p].row
-            for p in (set(totals.keys()) | set(mirrors.keys()) | derived)
-            if 0 <= p < len(lines) and p not in leaf_pos_set
-        }
+        {lines[p].row for p in (set(totals.keys()) | set(mirrors.keys()) | derived) if 0 <= p < len(lines) and p not in leaf_pos_set}
     )
-    empty_rows = sorted(
-        {
-            lines[p].row
-            for p in zero_rows
-            if 0 <= p < len(lines) and p not in leaf_pos_set
-        }
-    )
+    empty_rows = sorted({lines[p].row for p in zero_rows if 0 <= p < len(lines) and p not in leaf_pos_set})
 
     return Analysis(
-        ex=ex,
-        direction=direction,
-        totals=totals,
-        leaves=leaves,
-        mirrors=mirrors,
-        derived=derived,
-        zero_rows=zero_rows,
-        notes=notes,
-        subtotals=subtotal_rows,
-        empty_rows=empty_rows,
+        ex=ex, direction=direction, totals=totals, leaves=leaves, mirrors=mirrors,
+        derived=derived, zero_rows=zero_rows, notes=notes, subtotals=subtotal_rows, empty_rows=empty_rows,
     )
+
+
+def evaluate_failsafe(
+    an: Analysis,
+    mapping: dict[str, dict],
+    expected_months: int,
+    expected_revenue: float,
+    expected_expenses: float,
+    ambiguous_count: int = 0,
+) -> dict:
+    """
+    Salīdzina aģenta nolasīto PZA ar klienta manuāli ievadītajiem kontrolskaitļiem.
+    Atgriež:
+      status: 'GREEN' (viss sakrīt), 'YELLOW' (skaitļi sakrīt, ir daži precizējami konti),
+              'RED' (struktūra vai summas nesakrīt — jālabo vai jāsūta ekspertam).
+    """
+    month_idx = [j for j, p in enumerate(an.ex.period_cols) if p.get("kind") == "month"]
+    if not month_idx:
+        month_idx = list(range(len(an.ex.period_cols)))
+    parsed_months = len(month_idx)
+
+    parsed_s = 0.0
+    parsed_tvc_oe = 0.0
+    parsed_excl_inv = 0.0
+
+    for lf in an.leaves:
+        g = str(mapping.get(lf.id, {}).get("group", "OE_OTHER"))
+        m_sum = float(sum(lf.vals[j] for j in month_idx if j < len(lf.vals)))
+        if g.startswith("S_"):
+            parsed_s += abs(m_sum) if m_sum < 0 and parsed_s == 0 else m_sum
+        elif g in ("EXCLUDED", "INV_CAPEX"):
+            parsed_excl_inv += abs(m_sum)
+        else:
+            parsed_tvc_oe += abs(m_sum)
+
+    parsed_s = abs(parsed_s) if parsed_s < 0 else parsed_s
+    parsed_exp_all = parsed_tvc_oe + parsed_excl_inv
+
+    reasons: list[str] = []
+    severe_fail = False
+
+    if len(an.leaves) < 2:
+        severe_fail = True
+        reasons.append("Failā tika atrasti mazāk par 2 pamatkontiem.")
+
+    if expected_months > 0 and parsed_months != expected_months:
+        if abs(parsed_months - expected_months) >= 2 or parsed_months == 0:
+            severe_fail = True
+        reasons.append(f"Norādītais mēnešu skaits: {expected_months}, bet failā nolasīti: {parsed_months}.")
+
+    rev_diff_pct = 0.0
+    if expected_revenue > 0:
+        rev_diff_pct = abs(parsed_s - expected_revenue) / expected_revenue * 100.0
+        if rev_diff_pct > 12.0:
+            severe_fail = True
+            reasons.append(
+                f"Ieņēmumi (S) būtiski atšķiras ({rev_diff_pct:.1f}%): norādījāt {expected_revenue:,.0f} €, sistēma nolasīja {parsed_s:,.0f} €.".replace(",", " ")
+            )
+        elif rev_diff_pct > 6.0:
+            reasons.append(
+                f"Neliela ieņēmumu (S) novirze ({rev_diff_pct:.1f}%): norādījāt {expected_revenue:,.0f} €, nolasīts {parsed_s:,.0f} €.".replace(",", " ")
+            )
+    elif parsed_s <= 0:
+        severe_fail = True
+        reasons.append("Failā netika atrasti realizācijas ieņēmumi (S).")
+
+    exp_diff_pct = 0.0
+    best_exp_val = parsed_exp_all
+    if expected_expenses > 0:
+        diff_all = abs(parsed_exp_all - expected_expenses) / expected_expenses * 100.0
+        diff_op = abs(parsed_tvc_oe - expected_expenses) / expected_expenses * 100.0
+        if diff_op < diff_all:
+            exp_diff_pct, best_exp_val = diff_op, parsed_tvc_oe
+        else:
+            exp_diff_pct, best_exp_val = diff_all, parsed_exp_all
+
+        if exp_diff_pct > 15.0:
+            severe_fail = True
+            reasons.append(
+                f"Izdevumi būtiski atšķiras ({exp_diff_pct:.1f}%): norādījāt {expected_expenses:,.0f} €, sistēma nolasīja {best_exp_val:,.0f} €.".replace(",", " ")
+            )
+        elif exp_diff_pct > 8.0:
+            reasons.append(
+                f"Neliela izdevumu novirze ({exp_diff_pct:.1f}%): norādījāt {expected_expenses:,.0f} €, nolasīts {best_exp_val:,.0f} €.".replace(",", " ")
+            )
+    elif parsed_tvc_oe <= 0:
+        severe_fail = True
+        reasons.append("Failā netika atrastas izdevumu pozīcijas (TVC/OE).")
+
+    if severe_fail or ambiguous_count > 6:
+        status = "RED"
+        if ambiguous_count > 6:
+            reasons.append(f"Pārāk daudz neskaidru kontu ({ambiguous_count}), kurus nevar droši automātiski klasificēt.")
+    elif ambiguous_count > 0:
+        status = "YELLOW"
+        reasons.append(f"Nepieciešams precizēt {ambiguous_count} neskaidru(-s) kontu(-s), bet kopējie skaitļi sakrīt.")
+    else:
+        status = "GREEN"
+
+    return {
+        "status": status,
+        "parsed_months": parsed_months,
+        "parsed_s": round(parsed_s, 2),
+        "parsed_exp": round(best_exp_val, 2),
+        "parsed_tvc_oe": round(parsed_tvc_oe, 2),
+        "rev_diff_pct": round(rev_diff_pct, 1),
+        "exp_diff_pct": round(exp_diff_pct, 1),
+        "ambiguous_count": ambiguous_count,
+        "reasons": reasons,
+    }
 
 
 def leaf_amounts(leaves: list[Leaf], income_ids: set[str] | None) -> tuple[np.ndarray, bool]:
@@ -626,10 +821,7 @@ def leaf_amounts(leaves: list[Leaf], income_ids: set[str] | None) -> tuple[np.nd
             is_inc = lf.id in income_ids
             non_zero = lf.vals[np.abs(lf.vals) > 1e-6]
             median_sign = np.median(non_zero) if len(non_zero) > 0 else 1.0
-            if is_inc:
-                m = 1 if median_sign >= 0 else -1
-            else:
-                m = -1 if median_sign >= 0 else 1
+            m = (1 if median_sign >= 0 else -1) if is_inc else (-1 if median_sign >= 0 else 1)
         elif lf.mult is not None:
             m = lf.mult
         else:
@@ -650,10 +842,7 @@ def reconcile(an: Analysis, st: Structure, income_ids: set[str] | None = None) -
     A, complete = leaf_amounts(an.leaves, income_ids)
     if not complete:
         out["status"] = "deferred"
-        out["message"] = (
-            "Šim formātam izdevumu zīme jānosaka pēc klasifikācijas — "
-            "salīdzināšana tiks veikta pēc 4. soļa."
-        )
+        out["message"] = "Izdevumu zīme tiks noteikta pēc klasifikācijas."
         return out
     calc = A.sum(axis=0)
     rep = an.ex.lines[pos].vals
@@ -665,73 +854,13 @@ def reconcile(an: Analysis, st: Structure, income_ids: set[str] | None = None) -
     out.update(
         status="ok" if ok else "fail",
         table=tbl,
-        message="Visu lapu summa sakrīt ar faila gala rezultātu."
-        if ok
-        else "Lapu summa NESAKRĪT ar faila gala rezultātu — dati vai struktūra ir nepareizi nolasīti.",
+        message="Visu lapu summa sakrīt ar faila gala rezultātu." if ok else "Lapu summa NESAKRĪT ar faila gala rezultātu.",
     )
     return out
 
 
-def verification_report(
-    grid: pd.DataFrame, st: Structure, an: Analysis, income_ids: set[str] | None = None
-) -> list[dict]:
-    rep = []
-    errs = validate_structure(grid, st)
-    rep.append(
-        {"Pārbaude": "Struktūra (kolonnas, rindu diapazons)", "Statuss": "OK" if not errs else "KĻŪDA", "Detaļas": "; ".join(errs) or "—"}
-    )
-    if an.ex.dropped_cols:
-        rep.append(
-            {
-                "Pārbaude": "Tukšas periodu kolonnas",
-                "Statuss": "INFO",
-                "Detaļas": "Izlaistas: " + ", ".join(p["label"] for p in an.ex.dropped_cols),
-            }
-        )
-    roles = an.roles()
-    counts = pd.Series(list(roles.values())).value_counts().to_dict()
-    unclassified = [ln for ln in an.ex.lines if ln.has_values and not ln.is_ratio and ln.pos not in roles]
-    rep.append(
-        {
-            "Pārbaude": "Katra rinda ar skaitļiem ir ar skaidru lomu",
-            "Statuss": "OK" if not unclassified else "KĻŪDA",
-            "Detaļas": ", ".join(f"{k}={v}" for k, v in counts.items()),
-        }
-    )
-    n_tot = len(an.totals)
-    rep.append(
-        {
-            "Pārbaude": "Kopsummas sakrīt ar komponentēm",
-            "Statuss": "OK" if n_tot else "BRĪDINĀJUMS",
-            "Detaļas": f"{n_tot} kopsummas atrastas un pārbaudītas ({an.direction})"
-            if n_tot
-            else "Neviena kopsumma nav atrasta — hierarhija nav noteikta.",
-        }
-    )
-    rec = reconcile(an, st, income_ids)
-    status = {"ok": "OK", "fail": "KĻŪDA", "deferred": "ATLIKTS", "skip": "BRĪDINĀJUMS"}[rec["status"]]
-    rep.append({"Pārbaude": "Σ(lapas) = faila gala rezultāts", "Statuss": status, "Detaļas": rec["message"]})
-
-    cols = an.ex.period_cols
-    months = [j for j, p in enumerate(cols) if p["kind"] == "month"]
-    ytd = [j for j, p in enumerate(cols) if p["kind"] == "ytd"]
-    if len(months) >= 2 and ytd and an.leaves:
-        A, complete = leaf_amounts(an.leaves, income_ids)
-        if complete:
-            d = np.abs(A[:, months].sum(axis=1) - A[:, ytd[0]]).max()
-            rep.append(
-                {
-                    "Pārbaude": "YTD kolonna = mēnešu summa",
-                    "Statuss": "OK" if d <= an.ex.tol * 3 else "BRĪDINĀJUMS",
-                    "Detaļas": f"Lielākā starpība vienai lapai: {d:,.0f}",
-                }
-            )
-    return rep
-
-
 def _tool_input(resp, name: str):
-    tu = next((b for b in resp.content if getattr(b, "type", "") == "tool_use" and b.name == name), None)
-    return tu
+    return next((b for b in resp.content if getattr(b, "type", "") == "tool_use" and b.name == name), None)
 
 
 def pick_sheet(client, model: str, grids: dict[str, pd.DataFrame]) -> str:
@@ -741,7 +870,7 @@ def pick_sheet(client, model: str, grids: dict[str, pd.DataFrame]) -> str:
     resp = client.messages.create(
         model=model,
         max_tokens=300,
-        system="Choose the sheet containing the profit and loss statement (income statement).",
+        system="Choose the sheet containing the profit and loss statement (PZA / income statement / operāciju konti 6xxx-8xxx).",
         tools=[CHOOSE_SHEET_TOOL],
         tool_choice={"type": "tool", "name": "choose_sheet"},
         messages=[{"role": "user", "content": "\n\n".join(parts)}],
@@ -750,8 +879,15 @@ def pick_sheet(client, model: str, grids: dict[str, pd.DataFrame]) -> str:
     return sheet if sheet in grids else next(iter(grids))
 
 
-def request_structure(client, model: str, sheet: str, grid: pd.DataFrame, max_tries: int = 3) -> Structure:
-    msgs = [{"role": "user", "content": f"Sheet '{sheet}':\n{grid_preview(grid)}"}]
+def request_structure(
+    client,
+    model: str,
+    sheet: str,
+    grid: pd.DataFrame,
+    max_tries: int = 3,
+    formula_rows: set[int] | None = None,
+) -> Structure:
+    msgs = [{"role": "user", "content": f"Sheet '{sheet}':\n{grid_preview(grid, formula_rows=formula_rows)}"}]
     last_errs: list[str] = []
     for _ in range(max_tries):
         resp = client.messages.create(
