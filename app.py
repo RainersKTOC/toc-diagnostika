@@ -1,7 +1,8 @@
 """
-app.py — THRUVIA: Finanšu analīzes un vadības lēmumu modelēšanas sistēma (v30.0)
-Zero-Human-Touch automātiskā PZA pārbaude + Fail-Safe | Standarts (7 €) vs Premium (15 €) | Bez 75 € maksas |
-Jauns PDF dzinējs (latviešu fonti, katra tabula savā lapā, >12 mēn. sadale, Simulācijas PDF) | Vienots tumšais apmācības fokuss
+app.py — THRUVIA: Finanšu analīzes un vadības lēmumu modelēšanas sistēma (v31.0)
+Salabots apmācības fokuss | PDF ar moduļiem (Ventiļu krāsas + 1 rindas Inv./Nolikt.) |
+Tikai Stripe apmaksa (Standarts/Premium pēc izvēles) | Profils -> Rēķini |
+Finanšu gada sākums pie 1. PZA un atsevišķi iestatījumos | Case-insensitive login lietotājvārds
 Project ID: amprqueamdcxpjufigvm
 """
 from __future__ import annotations
@@ -9,8 +10,6 @@ import base64
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, date, timedelta, timezone
-from email.mime.application import MIMEApplication
-from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import hashlib
 import hmac
@@ -69,7 +68,7 @@ LEGAL_PROVIDER_DETAILS = {
     "address": "[Ievietot juridisko adresi, Rīga, LV-XXXX, Latvija]",
     "email": "info@b4b.lv",
     "website": "https://b4b.lv",
-    "effective_date": "15.12.2026.",
+    "effective_date": "16.12.2026.",
 }
 
 LEGAL_DISCLAIMER_SHORT = (
@@ -78,7 +77,6 @@ LEGAL_DISCLAIMER_SHORT = (
     "un neuzņemas atbildību par lēmumiem, kas pieņemti, balstoties uz sistēmas aprēķiniem."
 )
 
-# PZA sagatavošanas instrukcija vienotā, lakoniskā stilā (ar lietotāja precīzo tekstu par Personāla sadalījumu)
 PZA_PREPARATION_GUIDE_MD = """
 ### PZA faila sagatavošanas instrukcija (pirms augšupielādes)
 
@@ -144,7 +142,6 @@ for _fk, _fval in (
     if _fk not in FILLS:
         FILLS[_fk] = _fval
 
-# Atjaunojam algu grupu nosaukumus atbilstoši personāla sadalījuma terminoloģijai (saglabājot atslēgas!)
 EXTRA_OE_SUBGROUPS = {
     "OE_ADMIN_OTHER": ("Pārējās administrācijas izmaksas", "OE"),
     "OE_SALES_OTHER": ("Pārējās pārdošanas izmaksas", "OE"),
@@ -261,9 +258,7 @@ def eur_space_input(
         parsed = parse_spaced_eur(st.session_state.get(txt_key, "0"), default=0.0, allow_negative=allow_negative)
         st.session_state[txt_key] = fmt_num(parsed)
 
-    raw_str = st.text_input(
-        label, key=txt_key, placeholder=placeholder, help=help_text, on_change=_reformat_on_change
-    )
+    raw_str = st.text_input(label, key=txt_key, placeholder=placeholder, help=help_text, on_change=_reformat_on_change)
     return parse_spaced_eur(raw_str, default=default_val, allow_negative=allow_negative)
 
 
@@ -437,11 +432,6 @@ if not API_KEY:
 
 
 def get_billing_config() -> dict:
-    """
-    Cenu modelis v30.0 (bez 75 € pirmās apskates maksas; visas cenas ar PVN 21%):
-    - Standarts: 7 €/mēn. (vai 6 €/mēn. = 72 €/gadā, maksājot uzreiz par gadu)
-    - Premium: 15 €/mēn. (vai 12,50 €/mēn. = 150 €/gadā; 3 mēnešu Premium eksperta sakārtošanai = 45 €)
-    """
     try:
         trial_days = max(1, int(_get_secret_or_env("TRIAL_DAYS", "5")))
     except ValueError:
@@ -454,36 +444,22 @@ def get_billing_config() -> dict:
             return fb
 
     std_mo = _to_f(_get_secret_or_env("STANDARD_PRICE_EUR", "7"), 7.0)
-    std_yr_mo = _to_f(_get_secret_or_env("STANDARD_ANNUAL_MO_EUR", "6"), 6.0)
-    std_yr_tot = round(std_yr_mo * 12, 2)
-
     prem_mo = _to_f(_get_secret_or_env("PREMIUM_PRICE_EUR", "15"), 15.0)
-    prem_yr_mo = _to_f(_get_secret_or_env("PREMIUM_ANNUAL_MO_EUR", "12.50"), 12.50)
-    prem_yr_tot = round(prem_yr_mo * 12, 2)
     prem_3m_tot = round(prem_mo * 3, 2)
-
     fmt_p = lambda v: f"{v:.0f}" if float(v).is_integer() else f"{v:.2f}".replace(".", ",")
 
     return {
         "trial_days": trial_days,
         "std_mo_val": std_mo, "std_mo_eur": fmt_p(std_mo),
-        "std_yr_mo_val": std_yr_mo, "std_yr_mo_eur": fmt_p(std_yr_mo),
-        "std_yr_tot_val": std_yr_tot, "std_yr_tot_eur": fmt_p(std_yr_tot),
         "prem_mo_val": prem_mo, "prem_mo_eur": fmt_p(prem_mo),
-        "prem_yr_mo_val": prem_yr_mo, "prem_yr_mo_eur": fmt_p(prem_yr_mo),
-        "prem_yr_tot_val": prem_yr_tot, "prem_yr_tot_eur": fmt_p(prem_yr_tot),
         "prem_3m_tot_val": prem_3m_tot, "prem_3m_tot_eur": fmt_p(prem_3m_tot),
         "stripe_standard_url": _get_secret_or_env("STRIPE_STANDARD_URL", _get_secret_or_env("STRIPE_CHECKOUT_URL", "")),
-        "stripe_standard_annual_url": _get_secret_or_env("STRIPE_STANDARD_ANNUAL_URL", ""),
         "stripe_premium_url": _get_secret_or_env("STRIPE_PREMIUM_URL", ""),
-        "stripe_premium_annual_url": _get_secret_or_env("STRIPE_PREMIUM_ANNUAL_URL", _get_secret_or_env("STRIPE_ANNUAL_CHECKOUT_URL", "")),
         "stripe_premium_3m_url": _get_secret_or_env("STRIPE_PREMIUM_3M_URL", ""),
         "stripe_portal_url": _get_secret_or_env("STRIPE_PORTAL_URL", ""),
         "stripe_secret_key": _get_secret_or_env("STRIPE_SECRET_KEY", ""),
         "support_email": _get_secret_or_env("SUPPORT_EMAIL", LEGAL_PROVIDER_DETAILS["email"]),
         "app_url": _get_secret_or_env("APP_PUBLIC_URL", ""),
-        "provider_iban": _get_secret_or_env("PROVIDER_IBAN", "[Ievietot bankas kontu IBAN Secrets: PROVIDER_IBAN]"),
-        "provider_bank": _get_secret_or_env("PROVIDER_BANK", "[Ievietot banku Secrets: PROVIDER_BANK]"),
     }
 
 
@@ -501,6 +477,57 @@ def verify_stripe_checkout_session(session_id: str, stripe_sk: str) -> tuple[boo
         return False, f"Stripe sesijas statuss: {data.get('payment_status') or data.get('status')}"
     except Exception as e:
         return False, f"Neizdevās pārbaudīt Stripe sesiju: {e}"
+
+
+def fetch_stripe_invoices_for_email(email: str, stripe_sk: str) -> tuple[list[dict], str]:
+    """Ielādē klienta ikmēneša Stripe rēķinus pēc e-pasta (sadaļai Profils → Rēķini)."""
+    if not stripe_sk:
+        return [], "NO_KEY"
+    clean_mail = str(email or "").strip()
+    if not clean_mail or "@" not in clean_mail:
+        return [], "Profilā nav norādīta derīga e-pasta adrese."
+
+    try:
+        auth_b64 = base64.b64encode(f"{stripe_sk}:".encode("utf-8")).decode("ascii")
+        headers = {"Authorization": f"Basic {auth_b64}"}
+        c_url = f"https://api.stripe.com/v1/customers?email={urllib.parse.quote(clean_mail)}&limit=10"
+        with urllib.request.urlopen(urllib.request.Request(c_url, headers=headers), timeout=10) as resp:
+            c_data = json.loads(resp.read().decode("utf-8"))
+
+        cust_ids = [c.get("id") for c in (c_data.get("data") or []) if c.get("id")]
+        if not cust_ids:
+            return [], ""
+
+        invoices_out: list[dict] = []
+        status_lv_map = {"paid": "Apmaksāts", "open": "Gaida apmaksu", "draft": "Melnraksts", "void": "Anulēts", "uncollectible": "Neapmaksāts"}
+        for cid in cust_ids:
+            i_url = f"https://api.stripe.com/v1/invoices?customer={urllib.parse.quote(cid)}&limit=36"
+            with urllib.request.urlopen(urllib.request.Request(i_url, headers=headers), timeout=10) as resp:
+                i_data = json.loads(resp.read().decode("utf-8"))
+            for inv in i_data.get("data") or []:
+                created_ts = int(inv.get("created") or 0)
+                dt_str = datetime.fromtimestamp(created_ts, tz=timezone.utc).strftime("%d.%m.%Y.") if created_ts else "—"
+                amt_cents = int(inv.get("amount_paid") or inv.get("amount_due") or 0)
+                cur = str(inv.get("currency") or "eur").upper()
+                lines_d = (inv.get("lines") or {}).get("data") or []
+                desc = str(lines_d[0].get("description") or "THRUVIA abonements") if lines_d else "THRUVIA abonements"
+                invoices_out.append({
+                    "id": str(inv.get("id") or ""),
+                    "number": str(inv.get("number") or inv.get("id") or "—"),
+                    "created_ts": created_ts,
+                    "date": dt_str,
+                    "description": desc,
+                    "amount_eur": amt_cents / 100.0,
+                    "currency": cur,
+                    "status_raw": str(inv.get("status") or ""),
+                    "status": status_lv_map.get(str(inv.get("status") or ""), str(inv.get("status") or "—")),
+                    "pdf_url": str(inv.get("invoice_pdf") or ""),
+                    "hosted_url": str(inv.get("hosted_invoice_url") or ""),
+                })
+        invoices_out.sort(key=lambda x: x["created_ts"], reverse=True)
+        return invoices_out, ""
+    except Exception as e:
+        return [], f"Neizdevās ielādēt rēķinus no Stripe ({e})."
 
 
 def extract_note_field(notes: str | None, prefix: str) -> str:
@@ -632,29 +659,24 @@ def update_company_onboarding_status(
     now_dt = now_riga()
     now_iso = now_dt.strftime("%Y-%m-%dT%H:%M")
     if mark_pza_submitted:
-        pza_sub_at = now_iso
-        last_act = now_iso
+        pza_sub_at, last_act = now_iso, now_iso
     if mark_pza_approved:
         pza_app_at = now_iso
     if mark_login:
-        last_login = now_iso
-        last_act = now_iso
+        last_login, last_act = now_iso, now_iso
     if mark_activity:
         last_act = now_iso
 
     tr_dt_str = extract_note_field(old_notes, "TRIAL_START_DT")
     tr_d_str = extract_note_field(old_notes, "TRIAL_START")
     tr_date, trial_end_dt = None, None
-
     if reset_trial_now and plan_code == "TRIAL":
-        tr_dt_str = now_iso
-        tr_date = now_dt.date()
+        tr_dt_str, tr_date = now_iso, now_dt.date()
         trial_end_dt = now_dt + timedelta(days=get_billing_config()["trial_days"])
     elif tr_dt_str:
         try:
             dt_parsed = datetime.strptime(tr_dt_str, "%Y-%m-%dT%H:%M")
-            tr_date = dt_parsed.date()
-            trial_end_dt = dt_parsed + timedelta(days=get_billing_config()["trial_days"])
+            tr_date, trial_end_dt = dt_parsed.date(), dt_parsed + timedelta(days=get_billing_config()["trial_days"])
         except ValueError:
             tr_dt_str = ""
     elif tr_d_str:
@@ -696,8 +718,7 @@ def parse_subscription_status(notes: str | None, trial_days: int = 5) -> dict:
     if "PLAN:CANCELLED" in s.upper():
         return {
             "code": "CANCELLED", "tier": tier_raw or "STANDARD", "is_premium": False,
-            "label": "Abonements atcelts / apturēts",
-            "days_left": 0, "time_left_str": "0 d.", "demo_end_str": "",
+            "label": "Abonements atcelts / apturēts", "days_left": 0, "time_left_str": "0 d.", "demo_end_str": "",
             "expired": True, "paid_access": False, "expert_req": expert_req, "reject_reason": reject_reason,
         }
 
@@ -724,8 +745,7 @@ def parse_subscription_status(notes: str | None, trial_days: int = 5) -> dict:
         end_str = end_dt.strftime("%d.%m.%Y. plkst. %H:%M")
         rem_sec = (end_dt - now_local).total_seconds()
         if rem_sec > 0:
-            rem_days = int(rem_sec // 86400)
-            rem_hours = int((rem_sec % 86400) // 3600)
+            rem_days, rem_hours = int(rem_sec // 86400), int((rem_sec % 86400) // 3600)
             d_word = "diena" if (rem_days % 10 == 1 and rem_days % 100 != 11) else "dienas"
             h_word = "stunda" if (rem_hours % 10 == 1 and rem_hours % 100 != 11) else "stundas"
             time_left = f"{rem_days} {d_word} un {rem_hours} {h_word}" if rem_days > 0 else f"{max(rem_hours, 1)} {h_word}"
@@ -737,24 +757,23 @@ def parse_subscription_status(notes: str | None, trial_days: int = 5) -> dict:
             }
         return {
             "code": "TRIAL_EXPIRED", "tier": "STANDARD", "is_premium": False,
-            "label": f"5 dienu Demo piekļuve beigusies ({end_str})",
-            "days_left": 0, "time_left_str": "0 dienas", "demo_end_str": end_str,
+            "label": f"5 dienu Demo piekļuve beigusies ({end_str})", "days_left": 0, "time_left_str": "0 dienas", "demo_end_str": end_str,
             "expired": True, "paid_access": False, "expert_req": expert_req, "reject_reason": reject_reason,
         }
 
     return {
-        "code": "MANAGED", "tier": "PREMIUM", "is_premium": True,
-        "label": "Aktīvs B4B Premium profils",
+        "code": "MANAGED", "tier": "PREMIUM", "is_premium": True, "label": "Aktīvs B4B Premium profils",
         "days_left": None, "time_left_str": "", "demo_end_str": "",
         "expired": False, "paid_access": True, "expert_req": expert_req, "reject_reason": reject_reason,
     }
 
 
-# ------------------------------------------------------------------ MODUĻU, REKVIZĪTU, RĒĶINU UN ATBALSTA GLABĀŠANA
+# ------------------------------------------------------------------ MODUĻU, FINANŠU GADA, REKVIZĪTU UN ATBALSTA GLABĀŠANA
 def default_workspace_cfg() -> dict:
     return {
         "modules": {"valves": False, "investments": False, "warehouse": False},
         "overview_layers": {"valves": True, "investments": True, "warehouse": True},
+        "fy_start": {"day": 1, "month": 1},
         "valves": {},
         "valves_future_months": [],
         "investments": {"manual": []},
@@ -768,7 +787,7 @@ def default_workspace_cfg() -> dict:
         },
         "billing_info": {
             "company_legal_name": "", "reg_no": "", "vat_no": "", "address": "",
-            "contact_name": "", "email": "", "pending_invoice": None,
+            "contact_name": "", "email": "",
         },
         "audit_log": [],
         "admin_learning_rules": [],
@@ -785,6 +804,12 @@ def _merge_workspace_cfg(raw: dict | None) -> dict:
         if isinstance(raw.get(grp_k), dict):
             for k in ("valves", "investments", "warehouse"):
                 base[grp_k][k] = bool(raw[grp_k].get(k, base[grp_k][k]))
+    if isinstance(raw.get("fy_start"), dict):
+        try:
+            base["fy_start"]["day"] = max(1, min(31, int(raw["fy_start"].get("day", 1))))
+            base["fy_start"]["month"] = max(1, min(12, int(raw["fy_start"].get("month", 1))))
+        except Exception:
+            pass
     if isinstance(raw.get("valves"), dict):
         base["valves"] = raw["valves"]
     if isinstance(raw.get("valves_future_months"), list):
@@ -814,8 +839,6 @@ def _merge_workspace_cfg(raw: dict | None) -> dict:
         for bk in ("company_legal_name", "reg_no", "vat_no", "address", "contact_name", "email"):
             if bk in raw["billing_info"]:
                 base["billing_info"][bk] = str(raw["billing_info"].get(bk) or "")
-        if isinstance(raw["billing_info"].get("pending_invoice"), dict):
-            base["billing_info"]["pending_invoice"] = raw["billing_info"]["pending_invoice"]
     for lk, cap in (("audit_log", 500), ("admin_learning_rules", 250), ("pza_uploads_log", 200), ("support_tickets", 200)):
         if isinstance(raw.get(lk), list):
             base[lk] = raw[lk][:cap]
@@ -846,6 +869,8 @@ def load_workspace_cfg(profile_store: SupabaseProfileStore, all_reports: list[di
 
     S_loc["ws_cfg"] = cfg
     S_loc["ws_cfg_loaded_for"] = prof_key
+    S_loc["fy_start_day"] = int(cfg["fy_start"]["day"])
+    S_loc["fy_start_month"] = int(cfg["fy_start"]["month"])
     return cfg
 
 
@@ -889,9 +914,7 @@ def record_pza_upload_event(profile_store: SupabaseProfileStore, ws_cfg: dict, f
     save_workspace_cfg(profile_store, ws_cfg, force_persist=True)
 
 
-def _send_email_generic(
-    to_emails: list[str], subject: str, body_text: str, billing_cfg: dict, pdf_attachment: tuple[str, bytes] | None = None
-) -> tuple[bool, str]:
+def _send_email_generic(to_emails: list[str], subject: str, body_text: str, billing_cfg: dict) -> tuple[bool, str]:
     clean_to = [e.strip() for e in to_emails if e and "@" in e]
     if not clean_to:
         return False, "Nav norādīta derīga e-pasta adrese."
@@ -901,12 +924,9 @@ def _send_email_generic(
 
     if resend_key:
         try:
-            payload_d: dict = {"from": email_from, "to": clean_to, "subject": subject, "text": body_text}
-            if pdf_attachment:
-                fname, fbytes = pdf_attachment
-                payload_d["attachments"] = [{"filename": fname, "content": base64.b64encode(fbytes).decode("ascii")}]
             req = urllib.request.Request(
-                "https://api.resend.com/emails", data=json.dumps(payload_d).encode("utf-8"),
+                "https://api.resend.com/emails",
+                data=json.dumps({"from": email_from, "to": clean_to, "subject": subject, "text": body_text}).encode("utf-8"),
                 headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"}, method="POST",
             )
             with urllib.request.urlopen(req, timeout=12) as resp:
@@ -919,15 +939,7 @@ def _send_email_generic(
     smtp_port = int(_get_secret_or_env("SMTP_PORT", "587") or "587")
     if smtp_host and smtp_user and smtp_pass:
         try:
-            if pdf_attachment:
-                msg = MIMEMultipart()
-                msg.attach(MIMEText(body_text, "plain", "utf-8"))
-                fname, fbytes = pdf_attachment
-                part = MIMEApplication(fbytes, Name=fname)
-                part["Content-Disposition"] = f'attachment; filename="{fname}"'
-                msg.attach(part)
-            else:
-                msg = MIMEText(body_text, "plain", "utf-8")
+            msg = MIMEText(body_text, "plain", "utf-8")
             msg["Subject"], msg["From"], msg["To"] = subject, email_from, ", ".join(clean_to)
             with smtplib.SMTP(smtp_host, smtp_port, timeout=12) as srv:
                 srv.starttls()
@@ -949,9 +961,44 @@ def send_support_ticket_email(
     return True, (f"Pieteikums nosūtīts izstrādātājam ({to_dev}) un saglabāts sistēmā." if ok_m else "Pieteikums saglabāts sistēmā un redzams THRUVIA komandai administratora panelī.")
 
 
-# ------------------------------------------------------------------ UNICODE FONTU MEKLĒTĀJS REPORTLAB PDF (SALABO GARUMZĪMES!)
+def send_approval_email_to_client(
+    to_email: str, company_name: str, contact_name: str, billing_cfg: dict, for_payment_gate: bool = True, rejected_reason: str = ""
+) -> tuple[bool, str, str, str]:
+    greet = f"Labdien, {contact_name}!" if contact_name else "Labdien!"
+    app_link = billing_cfg.get("app_url") or "THRUVIA sistēmā"
+    if rejected_reason:
+        subject = f"THRUVIA: Nepieciešami precizējumi jūsu uzņēmuma ({company_name}) PZA failam"
+        body = (
+            f"{greet}\n\nTOC eksperts pārskatīja jūsu iesniegto PZA failu, taču šajā formātā to nevar korekti apstrādāt.\n"
+            f"Eksperta komentārs: {rejected_reason}\n\n"
+            f"Lūdzu, pieslēdzieties THRUVIA ({app_link}), pārskatiet PZA sagatavošanas instrukciju un augšupielādējiet koriģētu failu.\n\n"
+            f"THRUVIA / {LEGAL_PROVIDER_DETAILS['company']}\n{billing_cfg['support_email']}"
+        )
+    elif for_payment_gate:
+        subject = f"THRUVIA: Jūsu uzņēmuma ({company_name}) PZA struktūra ir sagatavota — atvērts apmaksai"
+        body = (
+            f"{greet}\n\nTOC eksperts ir sakārtojis un apstiprinājis jūsu uzņēmuma ({company_name}) PZA struktūru.\n"
+            f"Tagad varat pieslēgties ({app_link}), aktivizēt abonementu un uzreiz atvērt savu pārskatu.\n\n"
+            f"THRUVIA / {LEGAL_PROVIDER_DETAILS['company']}\n{billing_cfg['support_email']}"
+        )
+    else:
+        subject = f"THRUVIA: Jūsu uzņēmuma ({company_name}) profils ir pilnībā aktivizēts"
+        body = (
+            f"{greet}\n\nJūsu uzņēmuma ({company_name}) abonements ir aktivizēts ({app_link}).\n"
+            f"Tagad varat pilnvērtīgi darboties ar savu PZA pārskatu un scenāriju simulācijām.\n\n"
+            f"THRUVIA / {LEGAL_PROVIDER_DETAILS['company']}\n{billing_cfg['support_email']}"
+        )
+
+    if not to_email or "@" not in to_email:
+        return False, "Klienta profilā nav norādīts e-pasts.", subject, body
+    ok_m, m_msg = _send_email_generic([to_email], subject, body, billing_cfg)
+    if ok_m:
+        return True, m_msg, subject, body
+    return False, f"Statuss atjaunināts. {m_msg}", subject, body
+
+
+# ------------------------------------------------------------------ PDF DZINĒJS (AR LATVIEŠU FONTIEM UN IESLĒGTAJIEM MODUĻIEM!)
 def _register_latvian_pdf_fonts() -> tuple[str, str]:
-    """Atrod sistēmā DejaVuSans vai LiberationSans Unicode fontu (pateicoties `packages.txt`)."""
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
@@ -964,7 +1011,6 @@ def _register_latvian_pdf_fonts() -> tuple[str, str]:
         ("/usr/share/fonts/truetype/freefont/FreeSans.ttf", "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
         ("/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
     ]
-    # Rezerves rekursīva meklēšana /usr/share/fonts
     reg_found, bold_found = None, None
     for rp, bp in candidates:
         if Path(rp).exists() and Path(bp).exists():
@@ -1014,6 +1060,37 @@ def _pdf_page_header_table(usable_w: float, company_name: str, report_name: str,
     return tbl
 
 
+def _pdf_compact_module_table(usable_w: float, lbl_w: float, col_w: float, disp_cols: list[str], title_str: str, hdr_lbl: str, row_lbl: str, row_vals: dict[str, str], bg_hex: str, font_reg: str, font_bold: str, cell_fs: float, lbl_fs: float):
+    """Kompakta 1 rindas moduļa tabula (Investīcijas vai Noliktava) PDF pārskatā ar identiskām kolonnām."""
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.platypus import Paragraph, Table, TableStyle
+
+    st_h = ParagraphStyle("ModH", fontName=font_bold, fontSize=9.0, textColor=colors.HexColor("#0F172A"), spaceBefore=5, spaceAfter=3, leading=11.5)
+    st_th_l = ParagraphStyle("MTHL", fontName=font_bold, fontSize=lbl_fs, textColor=colors.white, alignment=0, leading=lbl_fs + 1.8)
+    st_th = ParagraphStyle("MTH", fontName=font_bold, fontSize=cell_fs, textColor=colors.white, alignment=2, leading=cell_fs + 1.6)
+    st_lb = ParagraphStyle("MLB", fontName=font_bold, fontSize=lbl_fs, textColor=colors.HexColor("#0F172A"), leading=lbl_fs + 1.8)
+
+    data = [
+        [Paragraph(hdr_lbl, st_th_l)] + [Paragraph(str(c), st_th) for c in disp_cols],
+        [Paragraph(row_lbl, st_lb)] + [str(row_vals.get(c, "")) for c in disp_cols],
+    ]
+    tbl = Table(data, colWidths=[lbl_w] + [col_w] * len(disp_cols))
+    tbl.setStyle(TableStyle([
+        ("FONTNAME", (1, 1), (-1, 1), font_bold),
+        ("FONTSIZE", (1, 1), (-1, 1), cell_fs),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
+        ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor(bg_hex)),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (0, 0), (0, -1), "LEFT"), ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#475569")),
+        ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#0F172A")),
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3.2), ("RIGHTPADDING", (0, 0), (-1, -1), 3.2),
+    ]))
+    return [Paragraph(title_str, st_h), tbl]
+
+
 def build_professional_pdf_bytes(
     view_res,
     company_name: str,
@@ -1021,12 +1098,18 @@ def build_professional_pdf_bytes(
     period_span: str,
     fy_start_month: int = 1,
     commentary_text: str = "",
+    valves_cfg: dict | None = None,
+    show_valves_overlay: bool = False,
+    valves_period_months: list[str] | None = None,
+    inv_pdf_spec: dict | None = None,
+    wh_pdf_spec: dict | None = None,
 ) -> tuple[bytes | None, str]:
     """
     A4 Landscape PDF līdz 12 mēnešiem (+ KOPĀ + AVG) vienā failā:
-    - Pilni latviešu Unicode burti (DejaVuSans)
-    - Rindu nosaukumi glīti apliecas 2 rindās (nekas netiek aprauts ar `...`)
-    - Katra nākamā tabula (Produktivitāte, Uzkrājošie, Virtuālā eksperta ieteikumi) sākas JAUNĀ LAPĀ ar savu galveni!
+    - Latviešu Unicode fonti (DejaVuSans)
+    - Ja Pārskatā ieslēgti Ventiļi -> OE cipari PDF iekrāsojas tumši zaļi (#15803D) vai sarkani (#DC2626)
+    - Ja Pārskatā ieslēgtas Investīcijas un/vai Noliktava -> parādās to 1 rindas tabulas zem galvenās tabulas
+    - Katra nākamā lielā tabula sākas jaunā lapā.
     """
     try:
         from reportlab.lib import colors
@@ -1039,20 +1122,21 @@ def build_professional_pdf_bytes(
         buf = io.BytesIO()
         doc = SimpleDocTemplate(
             buf, pagesize=landscape(A4), leftMargin=10 * mm, rightMargin=10 * mm,
-            topMargin=10 * mm, bottomMargin=10 * mm, title=f"THRUVIA — {company_name} ({period_span})",
+            topMargin=9 * mm, bottomMargin=9 * mm, title=f"THRUVIA — {company_name} ({period_span})",
         )
         usable_w = landscape(A4)[0] - 20 * mm
 
         disp_cols = list(view_res.amounts.columns)
         n_c = len(disp_cols)
+        v_months = valves_period_months if valves_period_months is not None else [c for c in disp_cols if not any(w in str(c).upper() for w in ("YTD", "AVG", "KOPĀ", "TOTAL"))]
         cell_fs = 6.7 if n_c >= 13 else (7.3 if n_c >= 10 else 8.0)
         lbl_fs = 7.0 if n_c >= 13 else 7.8
 
-        st_h2 = ParagraphStyle("H2", fontName=font_bold, fontSize=10.5, textColor=colors.HexColor("#0F172A"), spaceBefore=4, spaceAfter=5, leading=13)
-        st_lbl_reg = ParagraphStyle("LR", fontName=font_reg, fontSize=lbl_fs, textColor=colors.HexColor("#0F172A"), leading=lbl_fs + 2.0)
-        st_lbl_bold = ParagraphStyle("LB", fontName=font_bold, fontSize=lbl_fs, textColor=colors.HexColor("#0F172A"), leading=lbl_fs + 2.0)
-        st_th = ParagraphStyle("TH", fontName=font_bold, fontSize=cell_fs, textColor=colors.white, alignment=2, leading=cell_fs + 1.8)
-        st_th_l = ParagraphStyle("THL", fontName=font_bold, fontSize=lbl_fs, textColor=colors.white, alignment=0, leading=lbl_fs + 2.0)
+        st_h2 = ParagraphStyle("H2", fontName=font_bold, fontSize=10.2, textColor=colors.HexColor("#0F172A"), spaceBefore=3, spaceAfter=4, leading=12.5)
+        st_lbl_reg = ParagraphStyle("LR", fontName=font_reg, fontSize=lbl_fs, textColor=colors.HexColor("#0F172A"), leading=lbl_fs + 1.9)
+        st_lbl_bold = ParagraphStyle("LB", fontName=font_bold, fontSize=lbl_fs, textColor=colors.HexColor("#0F172A"), leading=lbl_fs + 1.9)
+        st_th = ParagraphStyle("TH", fontName=font_bold, fontSize=cell_fs, textColor=colors.white, alignment=2, leading=cell_fs + 1.7)
+        st_th_l = ParagraphStyle("THL", fontName=font_bold, fontSize=lbl_fs, textColor=colors.white, alignment=0, leading=lbl_fs + 1.9)
         st_foot = ParagraphStyle("Foot", fontName=font_reg, fontSize=6.8, textColor=colors.HexColor("#64748B"), leading=9.2)
         st_body = ParagraphStyle("Body", fontName=font_reg, fontSize=8.5, textColor=colors.HexColor("#1E293B"), leading=12.5)
 
@@ -1061,9 +1145,9 @@ def build_professional_pdf_bytes(
 
         story = []
 
-        # === 1. LAPA: GALVENĀ TOC TABULA ===
+        # === 1. LAPA: GALVENĀ TOC TABULA (+ VENTIĻU KRĀSAS + INVESTĪCIJU / NOLIKTAVAS TABULAS) ===
         story.append(_pdf_page_header_table(usable_w, company_name, report_name, period_span, font_reg, font_bold))
-        story.append(Spacer(1, 3.5 * mm))
+        story.append(Spacer(1, 3 * mm))
         story.append(Paragraph(f"1. Finanšu pārskata tabula (EUR) — Periods: {period_span}", st_h2))
 
         t_data = [[Paragraph("Rādītājs / Kontugrupa", st_th_l)] + [Paragraph(str(c), st_th) for c in disp_cols]]
@@ -1072,12 +1156,11 @@ def build_professional_pdf_bytes(
             ("FONTSIZE", (1, 1), (-1, -1), cell_fs),
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("ALIGN", (0, 0), (0, -1), "LEFT"),
-            ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+            ("ALIGN", (0, 0), (0, -1), "LEFT"), ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
             ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#475569")),
             ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#0F172A")),
-            ("TOPPADDING", (0, 0), (-1, -1), 2.8), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.8),
-            ("LEFTPADDING", (0, 0), (-1, -1), 3.2), ("RIGHTPADDING", (0, 0), (-1, -1), 3.2),
+            ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 3.0), ("RIGHTPADDING", (0, 0), (-1, -1), 3.0),
         ]
 
         for r_idx, rname in enumerate(view_res.amounts.index, start=1):
@@ -1091,9 +1174,39 @@ def build_professional_pdf_bytes(
             if is_bold:
                 t_styles.append(("FONTNAME", (1, r_idx), (-1, r_idx), font_bold))
 
+            # Ventiļu krāsas OE šūnās (tikai paši cipari zaļi/sarkani!)
+            if show_valves_overlay and kind == "OE_CHILD" and valves_cfg:
+                for c_idx, c_name in enumerate(disp_cols, start=1):
+                    v_cls, _ = _get_valve_cell_overlay(rname, c_name, view_res.amounts.loc[rname, c_name], valves_cfg, v_months)
+                    if v_cls == "valve-ok":
+                        t_styles.append(("TEXTCOLOR", (c_idx, r_idx), (c_idx, r_idx), colors.HexColor("#15803D")))
+                        t_styles.append(("FONTNAME", (c_idx, r_idx), (c_idx, r_idx), font_bold))
+                    elif v_cls == "valve-over":
+                        t_styles.append(("TEXTCOLOR", (c_idx, r_idx), (c_idx, r_idx), colors.HexColor("#DC2626")))
+                        t_styles.append(("FONTNAME", (c_idx, r_idx), (c_idx, r_idx), font_bold))
+
         main_tbl = Table(t_data, colWidths=[lbl_w] + [col_w] * n_c, repeatRows=1)
         main_tbl.setStyle(TableStyle(t_styles))
         story.append(main_tbl)
+
+        # Investīcijas (1 rinda, ja ieslēgts pārskatā)
+        if inv_pdf_spec:
+            story.append(Spacer(1, 2.5 * mm))
+            story.extend(_pdf_compact_module_table(
+                usable_w, lbl_w, col_w, disp_cols,
+                inv_pdf_spec["title"], "Investīcijas (I)", inv_pdf_spec["row_label"], inv_pdf_spec["values"],
+                "#DBEAFE", font_reg, font_bold, cell_fs, lbl_fs,
+            ))
+
+        # Noliktava (1 rinda, ja ieslēgts pārskatā)
+        if wh_pdf_spec:
+            story.append(Spacer(1, 2.5 * mm))
+            story.extend(_pdf_compact_module_table(
+                usable_w, lbl_w, col_w, disp_cols,
+                wh_pdf_spec["title"], "Noliktava (I)", wh_pdf_spec["row_label"], wh_pdf_spec["values"],
+                "#FEF3C7", font_reg, font_bold, cell_fs, lbl_fs,
+            ))
+
         story.append(Spacer(1, 3 * mm))
         story.append(Paragraph(f"{LEGAL_DISCLAIMER_SHORT} | © {datetime.now().year} THRUVIA ({LEGAL_PROVIDER_DETAILS['company']})", st_foot))
 
@@ -1112,8 +1225,7 @@ def build_professional_pdf_bytes(
                 k_col_w = (usable_w - lbl_w) / max(len(kpi_cols), 1)
                 k_data = [[Paragraph("Produktivitātes rādītājs", st_th_l)] + [Paragraph(str(c), st_th) for c in kpi_cols]]
                 k_styles = [
-                    ("FONTNAME", (1, 1), (-1, -1), font_reg),
-                    ("FONTSIZE", (1, 1), (-1, -1), cell_fs),
+                    ("FONTNAME", (1, 1), (-1, -1), font_reg), ("FONTSIZE", (1, 1), (-1, -1), cell_fs),
                     ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
                     ("BACKGROUND", (0, 1), (0, -1), colors.HexColor("#F1F5F9")),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -1121,15 +1233,13 @@ def build_professional_pdf_bytes(
                     ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#475569")),
                     ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#0F172A")),
                     ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 3.5), ("RIGHTPADDING", (0, 0), (-1, -1), 3.5),
                 ]
                 for r_i, idx_n in enumerate(view_res.kpi.index, start=1):
                     r_cells = [Paragraph(str(idx_n), st_lbl_bold)]
                     row_nums = [view_res.kpi.loc[idx_n, c] for c in kpi_cols]
                     for c_i, c in enumerate(kpi_cols, start=1):
                         v = view_res.kpi.loc[idx_n, c]
-                        s_v = "" if pd.isna(v) else (f"{v * 100:.0f}%" if str(idx_n).startswith("T%") else f"{v:.2f}")
-                        r_cells.append(s_v)
+                        r_cells.append("" if pd.isna(v) else (f"{v * 100:.0f}%" if str(idx_n).startswith("T%") else f"{v:.2f}"))
                         k_styles.append(("BACKGROUND", (c_i, r_i), (c_i, r_i), colors.HexColor(_kpi_cond_color(str(idx_n), v, row_nums))))
                     k_data.append(r_cells)
                 k_tbl = Table(k_data, colWidths=[lbl_w] + [k_col_w] * len(kpi_cols), repeatRows=1)
@@ -1142,15 +1252,13 @@ def build_professional_pdf_bytes(
                 c_col_w = (usable_w - lbl_w) / max(len(cum_cols_show), 1)
                 c_data = [[Paragraph("Uzkrājošais rādītājs", st_th_l)] + [Paragraph(str(c), st_th) for c in cum_cols_show]]
                 c_styles = [
-                    ("FONTNAME", (1, 1), (-1, -1), font_reg),
-                    ("FONTSIZE", (1, 1), (-1, -1), cell_fs),
+                    ("FONTNAME", (1, 1), (-1, -1), font_reg), ("FONTSIZE", (1, 1), (-1, -1), cell_fs),
                     ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                     ("ALIGN", (0, 0), (0, -1), "LEFT"), ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
                     ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#475569")),
                     ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#0F172A")),
                     ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 3.5), ("RIGHTPADDING", (0, 0), (-1, -1), 3.5),
                 ]
                 c_fills = {"S (uzkrājošais)": FILLS["S"][0], "TVC (uzkrājošais)": FILLS["TVC"][0], "T (uzkrājošais)": FILLS["T"][0], "NP (uzkrājošais)": FILLS["NP"][0]}
                 for r_i, cn in enumerate(cum_df.index, start=1):
@@ -1181,17 +1289,9 @@ def build_professional_pdf_bytes(
 
 
 def build_simulation_pdf_bytes(
-    summary_amounts: pd.DataFrame,
-    sim_main_df: pd.DataFrame,
-    sim_kpi_df: pd.DataFrame,
-    sim_row_kinds: dict[str, str],
-    company_name: str,
-    report_name: str,
-    period_span: str,
-    situation_text: str = "",
-    new_prod_summary: str = "",
+    summary_amounts: pd.DataFrame, sim_main_df: pd.DataFrame, sim_kpi_df: pd.DataFrame, sim_row_kinds: dict[str, str],
+    company_name: str, report_name: str, period_span: str, situation_text: str = "", new_prod_summary: str = "",
 ) -> bytes | None:
-    """Profesionāls Scenāriju simulācijas A4 Landscape PDF (1. lapa: Simulētā tabula, 2. lapa: Produktivitātes rādītāji)."""
     try:
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import A4, landscape
@@ -1201,10 +1301,7 @@ def build_simulation_pdf_bytes(
 
         font_reg, font_bold = _register_latvian_pdf_fonts()
         buf = io.BytesIO()
-        doc = SimpleDocTemplate(
-            buf, pagesize=landscape(A4), leftMargin=11 * mm, rightMargin=11 * mm,
-            topMargin=10 * mm, bottomMargin=10 * mm, title=f"THRUVIA Simulācija — {company_name} ({period_span})",
-        )
+        doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=11 * mm, rightMargin=11 * mm, topMargin=10 * mm, bottomMargin=10 * mm, title=f"THRUVIA Simulācija — {company_name}")
         usable_w = landscape(A4)[0] - 22 * mm
 
         st_h2 = ParagraphStyle("H2S", fontName=font_bold, fontSize=10.5, textColor=colors.HexColor("#0F172A"), spaceBefore=4, spaceAfter=4, leading=13)
@@ -1215,13 +1312,9 @@ def build_simulation_pdf_bytes(
         st_note = ParagraphStyle("NS", fontName=font_reg, fontSize=8.2, textColor=colors.HexColor("#1E293B"), leading=11.5)
         st_foot = ParagraphStyle("FS", fontName=font_reg, fontSize=6.8, textColor=colors.HexColor("#64748B"), leading=9.2)
 
-        story = [
-            _pdf_page_header_table(usable_w, company_name, report_name, period_span, font_reg, font_bold, subtitle="Vadības lēmumu scenāriju simulācija (TOC)"),
-            Spacer(1, 3.5 * mm),
-        ]
+        story = [_pdf_page_header_table(usable_w, company_name, report_name, period_span, font_reg, font_bold, subtitle="Vadības lēmumu scenāriju simulācija (TOC)"), Spacer(1, 3.5 * mm)]
         if situation_text.strip():
-            safe_sit = situation_text.strip().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            story.append(Paragraph(f"<b>Simulētā situācija:</b> {safe_sit}", st_note))
+            story.append(Paragraph(f"<b>Simulētā situācija:</b> {situation_text.strip().replace('&','&amp;').replace('<','&lt;').replace('>','&gt;')}", st_note))
             story.append(Spacer(1, 2 * mm))
         if new_prod_summary.strip():
             story.append(Paragraph(f"<b>Jaunais produkts / projekts:</b> {new_prod_summary}", st_note))
@@ -1229,63 +1322,45 @@ def build_simulation_pdf_bytes(
 
         story.append(Paragraph(f"1. Simulācijas salīdzinājums (EUR un %) — Bāzes periods: {period_span}", st_h2))
         cols_sim = list(summary_amounts.columns)
-        hdr_row = [Paragraph("Rādītājs / Kontugrupa", st_th_l)]
-        for c in cols_sim:
-            hdr_row.extend([Paragraph(str(c), st_th), Paragraph("%", st_th)])
-
+        hdr_row = [Paragraph("Rādītājs / Kontugrupa", st_th_l)] + [p for c in cols_sim for p in (Paragraph(str(c), st_th), Paragraph("%", st_th))]
         lbl_w = usable_w * 0.34
-        val_w = (usable_w - lbl_w) * 0.22
-        pct_w = (usable_w - lbl_w) * 0.113
-        col_widths = [lbl_w] + [w for _ in cols_sim for w in (val_w, pct_w)]
+        col_widths = [lbl_w] + [w for _ in cols_sim for w in ((usable_w - lbl_w) * 0.22, (usable_w - lbl_w) * 0.113)]
 
         t_data = [hdr_row]
         t_styles = [
             ("FONTNAME", (1, 1), (-1, -1), font_reg), ("FONTSIZE", (1, 1), (-1, -1), 7.8),
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("ALIGN", (0, 0), (0, -1), "LEFT"), ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
-            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#475569")),
-            ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#0F172A")),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#475569")), ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#0F172A")),
             ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-            ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ]
-
         for r_idx, rname in enumerate(summary_amounts.index, start=1):
             kind = sim_row_kinds.get(rname, "OE_CHILD")
             fill_hex, is_bold, _ = FILLS.get(kind, FILLS["OE_CHILD"])
             disp_rn = "Uzturēšanas izmaksas (OE)" if rname == "OE" else str(rname)
             row_cells = [Paragraph(disp_rn, st_lbl_bold if is_bold else st_lbl_reg)]
             for c in cols_sim:
-                row_cells.append(fmt_num(sim_main_df.loc[rname, c]))
-                row_cells.append(fmt_pct_int(sim_main_df.loc[rname, f"%|{c}"]))
+                row_cells.extend([fmt_num(sim_main_df.loc[rname, c]), fmt_pct_int(sim_main_df.loc[rname, f"%|{c}"])])
             t_data.append(row_cells)
-            bg_c = "#F1C7A8" if (kind == "OE_CHILD" and is_wage_row_label(rname)) else f"#{fill_hex}"
-            t_styles.append(("BACKGROUND", (0, r_idx), (-1, r_idx), colors.HexColor(bg_c)))
+            t_styles.append(("BACKGROUND", (0, r_idx), (-1, r_idx), colors.HexColor("#F1C7A8" if (kind == "OE_CHILD" and is_wage_row_label(rname)) else f"#{fill_hex}")))
             if is_bold:
                 t_styles.append(("FONTNAME", (1, r_idx), (-1, r_idx), font_bold))
 
         s_tbl = Table(t_data, colWidths=col_widths, repeatRows=1)
         s_tbl.setStyle(TableStyle(t_styles))
-        story.append(s_tbl)
-        story.append(Spacer(1, 3 * mm))
-        story.append(Paragraph(f"{LEGAL_DISCLAIMER_SHORT} | © {datetime.now().year} THRUVIA ({LEGAL_PROVIDER_DETAILS['company']})", st_foot))
+        story.extend([s_tbl, Spacer(1, 3 * mm), Paragraph(f"{LEGAL_DISCLAIMER_SHORT} | © {datetime.now().year} THRUVIA ({LEGAL_PROVIDER_DETAILS['company']})", st_foot)])
 
-        # 2. lapa: Simulētie produktivitātes rādītāji
         story.append(PageBreak())
         story.append(_pdf_page_header_table(usable_w, company_name, report_name, period_span, font_reg, font_bold, subtitle="Vadības lēmumu scenāriju simulācija (TOC)"))
         story.append(Spacer(1, 4 * mm))
         story.append(Paragraph(f"2. Simulētie produktivitātes un atdeves rādītāji — Bāzes periods: {period_span}", st_h2))
-
         k_cols = list(sim_kpi_df.columns)
         k_data = [[Paragraph("Produktivitātes rādītājs", st_th_l)] + [Paragraph(str(c), st_th) for c in k_cols]]
         k_styles = [
             ("FONTNAME", (1, 1), (-1, -1), font_reg), ("FONTSIZE", (1, 1), (-1, -1), 8.5),
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
-            ("BACKGROUND", (0, 1), (0, -1), colors.HexColor("#F1F5F9")),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("ALIGN", (0, 0), (0, -1), "LEFT"), ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
-            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#475569")),
-            ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#0F172A")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")), ("BACKGROUND", (0, 1), (0, -1), colors.HexColor("#F1F5F9")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (0, -1), "LEFT"), ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#475569")), ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#0F172A")),
             ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
         ]
         for r_i, idx_n in enumerate(sim_kpi_df.index, start=1):
@@ -1294,111 +1369,11 @@ def build_simulation_pdf_bytes(
             for c_i, c in enumerate(k_cols, start=1):
                 v = sim_kpi_df.loc[idx_n, c]
                 r_cells.append("" if pd.isna(v) else (f"{v * 100:.0f}%" if str(idx_n).startswith("T%") else f"{v:.2f}"))
-                bg_k = "#E2E8F0" if c == "Bāze KOPĀ" else _kpi_cond_color(str(idx_n), v, row_nums)
-                k_styles.append(("BACKGROUND", (c_i, r_i), (c_i, r_i), colors.HexColor(bg_k)))
+                k_styles.append(("BACKGROUND", (c_i, r_i), (c_i, r_i), colors.HexColor("#E2E8F0" if c == "Bāze KOPĀ" else _kpi_cond_color(str(idx_n), v, row_nums))))
             k_data.append(r_cells)
         k_tbl = Table(k_data, colWidths=[usable_w * 0.44] + [usable_w * 0.28] * len(k_cols))
         k_tbl.setStyle(TableStyle(k_styles))
-        story.append(k_tbl)
-        story.append(Spacer(1, 5 * mm))
-        story.append(Paragraph(f"{LEGAL_DISCLAIMER_SHORT} | © {datetime.now().year} THRUVIA ({LEGAL_PROVIDER_DETAILS['company']})", st_foot))
-
-        doc.build(story)
-        return buf.getvalue()
-    except Exception:
-        return None
-
-
-def build_invoice_pdf_bytes(inv_no: str, billing_info: dict, plan_key: str, billing_cfg: dict) -> bytes | None:
-    """Ģenerē priekšapmaksas rēķinu PDF formātā Standarta (7 €) vai Premium (15 €) plānam (ar 21% iekļautā PVN atšifrējumu)."""
-    try:
-        from reportlab.lib import colors
-        from reportlab.lib.pagesizes import A4
-        from reportlab.lib.styles import ParagraphStyle
-        from reportlab.lib.units import mm
-        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-
-        font_reg, font_bold = _register_latvian_pdf_fonts()
-        buf = io.BytesIO()
-        doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=16 * mm, bottomMargin=16 * mm, title=f"Rekins_{inv_no}")
-        uw = A4[0] - 32 * mm
-        s_title = ParagraphStyle("T", fontName=font_bold, fontSize=18, textColor=colors.HexColor("#0F172A"), leading=22)
-        s_norm = ParagraphStyle("N", fontName=font_reg, fontSize=9.2, textColor=colors.HexColor("#1E293B"), leading=13.5)
-        s_sm = ParagraphStyle("SM", fontName=font_reg, fontSize=8, textColor=colors.HexColor("#64748B"), leading=11)
-
-        plan_catalog = {
-            "std_monthly": (f"THRUVIA Standarts — ikmēneša abonements (1 mēnesis)", float(billing_cfg["std_mo_val"])),
-            "std_annual": (f"THRUVIA Standarts — gada abonements (12 mēneši × {billing_cfg['std_yr_mo_eur']} €/mēn.)", float(billing_cfg["std_yr_tot_val"])),
-            "prem_monthly": (f"THRUVIA Premium — ikmēneša abonements (1 mēnesis)", float(billing_cfg["prem_mo_val"])),
-            "prem_annual": (f"THRUVIA Premium — gada abonements (12 mēneši × {billing_cfg['prem_yr_mo_eur']} €/mēn.)", float(billing_cfg["prem_yr_tot_val"])),
-            "prem_3m_expert": (f"THRUVIA Premium — 3 mēnešu abonements + TOC eksperta PZA struktūras sakārtošana", float(billing_cfg["prem_3m_tot_val"])),
-        }
-        desc, tot_gross = plan_catalog.get(plan_key, plan_catalog["std_monthly"])
-        tot_net, tot_vat = split_vat_inclusive(tot_gross)
-
-        inv_date = now_riga().strftime("%d.%m.%Y.")
-        due_date = (now_riga() + timedelta(days=7)).strftime("%d.%m.%Y.")
-        prov = LEGAL_PROVIDER_DETAILS
-
-        story = [
-            Paragraph("PRIEKŠAPMAKSAS RĒĶINS", s_title),
-            Paragraph(f"<b>Nr. {inv_no}</b> &nbsp;|&nbsp; Datums: {inv_date} &nbsp;|&nbsp; Apmaksas termiņš: {due_date}", s_norm),
-            Spacer(1, 7 * mm),
-        ]
-        parties_tbl = Table(
-            [[
-                Paragraph(
-                    f"<b>Pakalpojuma sniedzējs:</b><br/>{prov['company']}<br/>Reģ. Nr.: {prov['reg_no']}<br/>PVN Nr.: {prov['vat_no']}<br/>"
-                    f"Adrese: {prov['address']}<br/>Banka: {billing_cfg['provider_bank']}<br/>IBAN: <b>{billing_cfg['provider_iban']}</b>", s_norm,
-                ),
-                Paragraph(
-                    f"<b>Maksātājs (Klients):</b><br/><b>{billing_info.get('company_legal_name') or '—'}</b><br/>Reģ. Nr.: {billing_info.get('reg_no') or '—'}<br/>"
-                    f"PVN Nr.: {billing_info.get('vat_no') or '—'}<br/>Adrese: {billing_info.get('address') or '—'}<br/>"
-                    f"Kontakts: {billing_info.get('contact_name') or '—'}<br/>E-pasts: {billing_info.get('email') or '—'}", s_norm,
-                ),
-            ]],
-            colWidths=[uw * 0.5, uw * 0.5],
-        )
-        parties_tbl.setStyle(TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "TOP"), ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor("#CBD5E1")),
-            ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")), ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
-            ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 8), ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9),
-        ]))
-        story.append(parties_tbl)
-        story.append(Spacer(1, 7 * mm))
-
-        items_tbl = Table(
-            [
-                ["Pakalpojuma nosaukums", "Daudz.", "Bez PVN", "PVN 21%", "Kopā (EUR)"],
-                [Paragraph(desc, s_norm), "1", f"{fmt_eur_dec(tot_net)} €", f"{fmt_eur_dec(tot_vat)} €", f"{fmt_eur_dec(tot_gross)} €"],
-            ],
-            colWidths=[uw * 0.48, uw * 0.10, uw * 0.14, uw * 0.14, uw * 0.14],
-        )
-        items_tbl.setStyle(TableStyle([
-            ("FONTNAME", (0, 0), (-1, 0), font_bold), ("FONTNAME", (1, 1), (-1, -1), font_reg), ("FONTSIZE", (0, 0), (-1, -1), 8.8),
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F172A")), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("ALIGN", (1, 0), (-1, -1), "RIGHT"), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-            ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6), ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-        ]))
-        story.append(items_tbl)
-        story.append(Spacer(1, 5 * mm))
-
-        tot_tbl = Table(
-            [["", "Summa bez PVN:", f"{fmt_eur_dec(tot_net)} €"], ["", "PVN 21% (iekļauts cenā):", f"{fmt_eur_dec(tot_vat)} €"], ["", "KOPĀ APMAKSAI (ar PVN):", f"{fmt_eur_dec(tot_gross)} €"]],
-            colWidths=[uw * 0.54, uw * 0.30, uw * 0.16],
-        )
-        tot_tbl.setStyle(TableStyle([
-            ("FONTNAME", (1, 0), (-1, 1), font_reg), ("FONTNAME", (1, 2), (-1, 2), font_bold),
-            ("FONTSIZE", (1, 0), (-1, 1), 9.2), ("FONTSIZE", (1, 2), (-1, 2), 10.5),
-            ("ALIGN", (1, 0), (-1, -1), "RIGHT"), ("BACKGROUND", (1, 2), (-1, 2), colors.HexColor("#EFF6FF")),
-            ("LINEABOVE", (1, 2), (-1, 2), 1.0, colors.HexColor("#0F172A")), ("TOPPADDING", (1, 0), (-1, -1), 5), ("BOTTOMPADDING", (1, 0), (-1, -1), 5),
-        ]))
-        story.append(tot_tbl)
-        story.append(Spacer(1, 8 * mm))
-        story.append(Paragraph(f"<b>Maksājuma mērķis:</b> Rēķins Nr. {inv_no} ({billing_info.get('company_legal_name') or ''}). Piekļuve THRUVIA darba profilam tiks aktivizēta uzreiz pēc apmaksas saņemšanas.", s_norm))
-        story.append(Spacer(1, 5 * mm))
-        story.append(Paragraph("Rēķins ir sagatavots elektroniski un ir derīgs bez paraksta.", s_sm))
+        story.extend([k_tbl, Spacer(1, 5 * mm), Paragraph(f"{LEGAL_DISCLAIMER_SHORT} | © {datetime.now().year} THRUVIA ({LEGAL_PROVIDER_DETAILS['company']})", st_foot)])
         doc.build(story)
         return buf.getvalue()
     except Exception:
@@ -1412,42 +1387,6 @@ def build_printable_pdf_html(view_res, company_name: str, report_name: str, peri
         fy_start_month=fy_start_month, show_cumulative=True, sync_scroll=False,
     )
     return f"<!DOCTYPE html><html lang='lv'><head><meta charset='utf-8'><title>THRUVIA — {company_name}</title><style>@page{{size:A4 landscape;margin:10mm;}}body{{font-family:Inter,sans-serif;padding:12px;}}</style></head><body><h2>THRUVIA — {company_name} ({period_span})</h2>{tables_html}</body></html>"
-
-
-def send_approval_email_to_client(
-    to_email: str, company_name: str, contact_name: str, billing_cfg: dict, for_payment_gate: bool = True, rejected_reason: str = ""
-) -> tuple[bool, str, str, str]:
-    greet = f"Labdien, {contact_name}!" if contact_name else "Labdien!"
-    app_link = billing_cfg.get("app_url") or "THRUVIA sistēmā"
-    if rejected_reason:
-        subject = f"THRUVIA: Nepieciešami precizējumi jūsu uzņēmuma ({company_name}) PZA failam"
-        body = (
-            f"{greet}\n\nTOC eksperts pārskatīja jūsu iesniegto PZA failu, taču šajā formātā to nevar korekti apstrādāt.\n"
-            f"Eksperta komentārs: {rejected_reason}\n\n"
-            f"Lūdzu, pieslēdzieties THRUVIA ({app_link}), pārskatiet PZA sagatavošanas instrukciju un augšupielādējiet koriģētu failu.\n\n"
-            f"THRUVIA / {LEGAL_PROVIDER_DETAILS['company']}\n{billing_cfg['support_email']}"
-        )
-    elif for_payment_gate:
-        subject = f"THRUVIA: Jūsu uzņēmuma ({company_name}) PZA struktūra ir sagatavota — atvērts apmaksai"
-        body = (
-            f"{greet}\n\nTOC eksperts ir sakārtojis un apstiprinājis jūsu uzņēmuma ({company_name}) PZA struktūru.\n"
-            f"Tagad varat pieslēgties ({app_link}), izvēlēties abonementu un uzreiz atvērt savu pārskatu.\n\n"
-            f"THRUVIA / {LEGAL_PROVIDER_DETAILS['company']}\n{billing_cfg['support_email']}"
-        )
-    else:
-        subject = f"THRUVIA: Jūsu uzņēmuma ({company_name}) profils ir pilnībā aktivizēts"
-        body = (
-            f"{greet}\n\nJūsu uzņēmuma ({company_name}) abonements ir aktivizēts ({app_link}).\n"
-            f"Tagad varat pilnvērtīgi darboties ar savu PZA pārskatu un scenāriju simulācijām.\n\n"
-            f"THRUVIA / {LEGAL_PROVIDER_DETAILS['company']}\n{billing_cfg['support_email']}"
-        )
-
-    if not to_email or "@" not in to_email:
-        return False, "Klienta profilā nav norādīts e-pasts.", subject, body
-    ok_m, m_msg = _send_email_generic([to_email], subject, body, billing_cfg)
-    if ok_m:
-        return True, m_msg, subject, body
-    return False, f"Statuss atjaunināts. {m_msg}", subject, body
 
 
 # ------------------------------------------------------------------ REZULTĀTU UN KONTU PALĪGFUNKCIJAS
@@ -1699,9 +1638,72 @@ def compute_warehouse_summary(amounts_df: pd.DataFrame, selected_months: list[st
     return {"mode": "manual", "active_cats": active_cats, "cat_series": cat_series, "totals": totals, "last_val": last_val, "delta_last": last_val - prev_val, "avg_val": float(totals.mean()) if len(totals) > 0 else 0.0, "avg_nonzero": float(np.mean(nz)) if nz else 0.0, "inv_days": (last_val / avg_tvc * 30.0) if avg_tvc > 0 and last_val > 0 else np.nan}
 
 
+def build_inv_and_wh_pdf_specs(
+    res_full,
+    chunk_months: list[str],
+    disp_cols: list[str],
+    all_months: list[str],
+    acc_details: list[dict],
+    ws_cfg: dict,
+    include_inv: bool,
+    include_wh: bool,
+) -> tuple[dict | None, dict | None]:
+    """Sagatavo Investīciju un Noliktavas 1 rindas datus PDF tabulām (identiski Pārskata skatam)."""
+    inv_spec, wh_spec = None, None
+    ch_span = fmt_period_span(chunk_months)
+
+    if include_inv:
+        pza_inv_s, _ = compute_pza_investments_by_month(acc_details or [], chunk_months)
+        man_inv_s, man_gen_tot = pd.Series(0.0, index=chunk_months, dtype=float), 0.0
+        for mi in ws_cfg.get("investments", {}).get("manual", []):
+            m_m, amt_v = str(mi.get("month") or ""), float(mi.get("amount", 0.0) or 0.0)
+            if not m_m:
+                man_gen_tot += amt_v
+            elif m_m in man_inv_s.index:
+                man_inv_s[m_m] += amt_v
+        tot_inv_s = pza_inv_s + man_inv_s
+        all_inv_tot = float(pza_inv_s.sum()) + float(man_inv_s.sum()) + man_gen_tot
+        inv_vals = {}
+        for p_col in disp_cols:
+            p_up = str(p_col).upper()
+            if p_col in tot_inv_s.index:
+                inv_vals[p_col] = fmt_num(tot_inv_s[p_col]) if tot_inv_s[p_col] > 0 else "0"
+            elif ("KOPĀ" in p_up or "YTD" in p_up or "TOTAL" in p_up) and "AVG" not in p_up:
+                inv_vals[p_col] = fmt_num(all_inv_tot)
+            elif "AVG" in p_up:
+                inv_vals[p_col] = fmt_num(all_inv_tot / max(len(chunk_months), 1))
+        inv_spec = {
+            "title": f"Investīcijas — TOC I (ārpus OE · Periods: {ch_span} · Kopā: {fmt_num(all_inv_tot)} €)",
+            "row_label": "Investīcijas (I — ārpus OE)",
+            "values": inv_vals,
+        }
+
+    if include_wh:
+        wh_sum = compute_warehouse_summary(res_full.amounts, chunk_months, ws_cfg.get("warehouse", {}), all_report_months=all_months)
+        wh_mode = wh_sum.get("mode", "auto_s_tvc_avg")
+        if wh_mode == "auto_s_tvc_avg" or wh_sum["active_cats"]:
+            wh_vals = {}
+            for p_col in disp_cols:
+                p_up = str(p_col).upper()
+                if p_col in wh_sum["totals"].index:
+                    wh_vals[p_col] = fmt_num(float(wh_sum["totals"][p_col]))
+                elif ("KOPĀ" in p_up or "YTD" in p_up or "TOTAL" in p_up) and "AVG" not in p_up:
+                    wh_vals[p_col] = fmt_num(float(wh_sum["last_val"]))
+                elif "AVG" in p_up:
+                    wh_vals[p_col] = fmt_num(float(wh_sum["avg_nonzero"] if (wh_mode != "auto_s_tvc_avg" and wh_sum["avg_nonzero"] > 0) else wh_sum["avg_val"]))
+            rlbl = "Noliktava — izlīdzinošais (S − TVC)" if wh_mode == "auto_s_tvc_avg" else ("Noliktavas atlikums (ERP dati)" if wh_mode == "erp_excel" else "Noliktavas atlikums kopā (TVC vērtībā)")
+            wh_spec = {
+                "title": f"Noliktava — TOC I ({ch_span} · pēdējais: {fmt_num(wh_sum['last_val'])} €)",
+                "row_label": rlbl,
+                "values": wh_vals,
+            }
+
+    return inv_spec, wh_spec
+
+
 def merge_new_months_into_existing_report(old_res, new_res, old_acc_snap: list[dict], new_acc_snap: list[dict]) -> tuple[LoadedReportResult, list[dict], list[str]]:
-    old_months = [c for c in old_res.amounts.columns if not ("YTD" in str(c).upper() or "AVG" in str(c).upper() or "KOPĀ" in str(c).upper() or "TOTAL" in str(c).upper())]
-    new_months = [c for c in new_res.amounts.columns if not ("YTD" in str(c).upper() or "AVG" in str(c).upper() or "KOPĀ" in str(c).upper() or "TOTAL" in str(c).upper())]
+    old_months = [c for c in old_res.amounts.columns if not any(w in str(c).upper() for w in ("YTD", "AVG", "KOPĀ", "TOTAL"))]
+    new_months = [c for c in new_res.amounts.columns if not any(w in str(c).upper() for w in ("YTD", "AVG", "KOPĀ", "TOTAL"))]
     old_by_my = {parse_period_month_year(m): m for m in old_months}
     merged_months, added_months, col_rename_new = list(old_months), [], {}
     for nm in new_months:
@@ -1998,9 +2000,10 @@ def render_legal_documents_tabs(compact: bool = False) -> None:
         st.markdown(
             f"### THRUVIA Lietošanas noteikumi (*spēkā no {prov['effective_date']}*)\n\n"
             f"1. **Pakalpojums:** **{prov['company']}** (`{prov['email']}`) nodrošina mākoņplatformu **THRUVIA** finanšu analīzei un vadības lēmumu modelēšanai. Sistēma neaizstāj oficiālo grāmatvedību vai nodokļu konsultācijas.\n"
-            f"2. **Automātiskā datu apstrāde (Zero-Human-Touch):** Standarta gadījumā Klienta PZA datus apstrādā tikai automatizētā sistēma bez cilvēka piekļuves. Speciālists piekļūst failam tikai tad, ja Klients pats pieprasa TOC eksperta palīdzību.\n"
-            f"3. **Cenas (ar PVN 21%):** **Standarts** — {b_cfg['std_mo_eur']} €/mēn. ({b_cfg['std_yr_mo_eur']} €/mēn. par gadu); **Premium** — {b_cfg['prem_mo_eur']} €/mēn. ({b_cfg['prem_yr_mo_eur']} €/mēn. par gadu). Ja PZA prasa individuālu TOC eksperta izskatīšanu, pēc apstiprināšanas piemērojams Premium (3 mēnešu) plāns ({b_cfg['prem_3m_tot_eur']} €). Viens abonements paredz līdz {MAX_PZA_PER_MONTH} PZA augšupielādēm mēnesī vienam uzņēmumam.\n"
-            f"4. **Datu piederība:** Visi Klienta finanšu dati paliek Klienta īpašumā un netiek izmantoti MI modeļu apmācībai. Piemērojami Latvijas Republikas normatīvie akti."
+            f"2. **Automātiskā datu apstrāde:** Standarta gadījumā Klienta PZA datus apstrādā tikai automatizētā sistēma bez cilvēka piekļuves. Speciālists piekļūst failam tikai tad, ja Klients pats pieprasa TOC eksperta palīdzību.\n"
+            f"3. **Cenas (ar PVN 21%):** **Standarts** — {b_cfg['std_mo_eur']} €/mēn.; **Premium** — {b_cfg['prem_mo_eur']} €/mēn. Ja PZA prasa individuālu TOC eksperta izskatīšanu, pēc apstiprināšanas piemērojams Premium (3 mēnešu) plāns ({b_cfg['prem_3m_tot_eur']} €). Viens abonements paredz līdz {MAX_PZA_PER_MONTH} PZA augšupielādēm mēnesī vienam uzņēmumam.\n"
+            f"4. **Norēķini un rēķini:** Norēķini notiek ar maksājumu karti caur **Stripe**; ikmēneša rēķini pieejami lejupielādei sadaļā **Profils → Rēķini**.\n"
+            f"5. **Datu piederība:** Visi Klienta finanšu dati paliek Klienta īpašumā un netiek izmantoti MI modeļu apmācībai. Piemērojami Latvijas Republikas normatīvie akti."
         )
     with t_priv:
         st.markdown(f"### Privātuma politika (VDAR)\n\nPārzinis: **{prov['company']}** (`{prov['email']}`). Dati tiek šifrēti (TLS/HTTPS) un glabāti izolētos profilos (*Supabase*, *Stripe*, *Anthropic Claude API* bez datu apmācības). Klientam ir tiesības pieprasīt datu dzēšanu 14 dienu laikā vai vērsties Datu valsts inspekcijā (`pasts@dvi.gov.lv`).")
@@ -2089,7 +2092,7 @@ def reorder_table_subgroups(res, main_code: str = "OE", mode: str = "desc", expl
         return []
     wages = sorted([c for c in children if mc == "OE" and is_wage_row_label(c)], key=lambda w: 0 if ("admin" in w.lower() or "atbalst" in w.lower()) else 1)
     rem_children = [c for c in children if c not in wages]
-    month_cols = [c for c in res.amounts.columns if not ("YTD" in str(c).upper() or "AVG" in str(c).upper() or "KOPĀ" in str(c).upper())] or list(res.amounts.columns)
+    month_cols = [c for c in res.amounts.columns if not any(w in str(c).upper() for w in ("YTD", "AVG", "KOPĀ"))] or list(res.amounts.columns)
     if mode == "custom" and explicit_order:
         matched = []
         for req in explicit_order:
@@ -2361,7 +2364,7 @@ def _compute_linear_trend(y_vals: list[float]) -> list[float]:
 
 def inject_sync_table_scroll_js() -> None:
     """
-    1) Globāla event-delegation loģika Ventiļu rīkpadomiem (`data-vtip`) — stabila arī pēc cilņu maiņas.
+    1) Globāla event-delegation loģika Ventiļu rīkpadomiem (`data-vtip`).
     2) Sinhronizē horizontālo ritināšanu visām `.toc-sync-scroll` tabulām.
     3) Noņem macOS/pārlūka dubulto `title="streamlitApp"` rīkpadomu.
     """
@@ -2887,30 +2890,27 @@ def render_aligned_extra_module_table_html(title: str, header_lbl: str, periods:
     return "".join(parts)
 
 
-# ------------------------------------------------------------------ PAR THRUVIA, INSTRUKCIJA (AR PZA SAGATAVOŠANAS PRASĪBĀM) UN BUJ
+# ------------------------------------------------------------------ PAR THRUVIA, INSTRUKCIJA UN BUJ
 def render_about_and_help_page(is_public_view: bool = False) -> None:
     b_cfg = get_billing_config()
     if is_public_view:
         top_b1, _ = st.columns([1.2, 4.8], vertical_alignment="center")
-        with top_b1:
-            if st.button("← Atpakaļ uz pieslēgšanos", use_container_width=True, key="pub_about_back"):
-                st.session_state.public_view = "login"
-                st.rerun()
+        if top_b1.button("← Atpakaļ uz pieslēgšanos", use_container_width=True, key="pub_about_back"):
+            st.session_state.public_view = "login"
+            st.rerun()
 
     st.subheader("Par THRUVIA — Metodoloģija, Instrukcija un BUJ")
     st.caption("Kā darbojas TOC Caurlaidības grāmatvedība, kā sagatavot PZA failu automātiskai nolasīšanai un kā atšķiras Standarta un Premium plāns.")
 
     if is_public_view:
         cta_l, cta_r = st.columns([2.6, 1.4], vertical_alignment="center")
-        with cta_l:
-            st.info(
-                f"Automātiska PZA pārbaude bez cilvēka iesaistes — jūsu finanšu datus neredz neviens cilvēks. "
-                f"Standarts: **{b_cfg['std_mo_eur']} €/mēn.** | Premium: **{b_cfg['prem_mo_eur']} €/mēn.** (cenas ar PVN 21%)."
-            )
-        with cta_r:
-            if st.button("Reģistrēties", key="pub_about_cta_top", type="primary", use_container_width=True):
-                st.session_state.public_view = "register"
-                st.rerun()
+        cta_l.info(
+            f"Automātiska PZA pārbaude bez cilvēka iesaistes — jūsu finanšu datus neredz neviens cilvēks. "
+            f"Standarts: **{b_cfg['std_mo_eur']} €/mēn.** | Premium: **{b_cfg['prem_mo_eur']} €/mēn.** (ar PVN 21%)."
+        )
+        if cta_r.button("Reģistrēties", key="pub_about_cta_top", type="primary", use_container_width=True):
+            st.session_state.public_view = "register"
+            st.rerun()
 
     tab_about, tab_guide, tab_pza, tab_faq, tab_legal = st.tabs(
         ["Par THRUVIA un Plāni", "Instrukcija", "PZA sagatavošanas prasības", "BUJ (15)", "Juridiskie noteikumi"]
@@ -2922,7 +2922,7 @@ def render_about_and_help_page(is_public_view: bool = False) -> None:
             st.markdown(
                 "Tradicionālajā grāmatvedībā fiksētās izmaksas (algas, noma, elektrība) tiek mākslīgi sadalītas pa produktiem. "
                 "**THRUVIA** pārveido jūsu PZA vienkāršā vadības rīkā ar 5 rindām (**S, TVC, T, OE, NP**), sniedzot dinamiku, "
-                "uzkrājošos rādītājus sezonalitātes izlīdzināšanai un tūlītējas scenāriju simulācijas — pilnībā automātiski, bez cilvēka piekļuves jūsu datiem."
+                "uzkrājošos rādītājus sezonalitātes izlīdzināšanai un tūlītējas scenāriju simulācijas — pilnībā automātiski."
             )
             c1, c2, c3 = st.columns(3)
             c1.info("**S — Ieņēmumi (Sales)**  \nVisa nauda, kas ienāk no klientiem par pārdoto.")
@@ -2930,11 +2930,11 @@ def render_about_and_help_page(is_public_view: bool = False) -> None:
             c3.error("**OE — Uzturēšanas izmaksas**  \nPersonāls (Vērtību radošais un Atbalsta), telpas, mārketings, komisijas, IT.")
 
         with st.container(border=True):
-            st.markdown("#### 2. Standarts vs Premium (visas cenas ar PVN 21%)")
+            st.markdown("#### 2. Standarts vs Premium (cenas ar PVN 21%)")
             p1, p2 = st.columns(2)
             with p1:
                 st.markdown(
-                    f"##### Standarts — **{b_cfg['std_mo_eur']} €/mēn.** *(vai {b_cfg['std_yr_mo_eur']} €/mēn., maksājot par gadu)*\n"
+                    f"##### Standarts — **{b_cfg['std_mo_eur']} €/mēn.**\n"
                     "- Galvenais TOC pārskats (`S, TVC, T, OE, NP`), Produktivitāte, Uzkrājošie rādītāji, Grafiki\n"
                     "- Scenāriju simulācija + Jauns produkts / projekts\n"
                     "- Kontu struktūras apskate un pārkārtošana\n"
@@ -2943,9 +2943,9 @@ def render_about_and_help_page(is_public_view: bool = False) -> None:
                 )
             with p2:
                 st.markdown(
-                    f"##### Premium — **{b_cfg['prem_mo_eur']} €/mēn.** *(vai {b_cfg['prem_yr_mo_eur']} €/mēn., maksājot par gadu)*\n"
+                    f"##### Premium — **{b_cfg['prem_mo_eur']} €/mēn.**\n"
                     "- **Viss no Standarta plāna**, plus:\n"
-                    "- **Ventiļu sistēma** (OE limiti, zaļi/sarkani cipari tabulā, plāns uz priekšu)\n"
+                    "- **Ventiļu sistēma** (OE limiti, zaļi/sarkani cipari tabulā un PDF, plāns uz priekšu)\n"
                     "- **Investīciju modulis (`I` ārpus OE + ROI)**\n"
                     "- **Paplašinātā Noliktava** (manuālā ievade pa kategorijām + ERP Excel)\n"
                     "- **MI Asistents** (čats + balss + darbības), **Virtuālā eksperta ieteikumi** un **Izmaiņu vēsture**"
@@ -2954,12 +2954,12 @@ def render_about_and_help_page(is_public_view: bool = False) -> None:
     with tab_guide:
         st.markdown("#### THRUVIA lietošanas instrukcija (6 soļi)")
         for st_t, st_b in [
-            ("1. Automātiska PZA pārbaude bez cilvēka iesaistes", "Augšupielādējiet PZA un ievadiet aptuvenos ieņēmumus, izdevumus un mēnešu skaitu (Fail-Safe pārbaudei). Ja dati sakrīt — uzreiz izvēlaties Standarta vai Premium abonementu un atverat pārskatu. Ja ir 1–5 neskaidri konti — sistēma uzdos īsus precizējošus jautājumus. Ja failu neizdodas saprast — varat koriģēt failu vai iesniegt TOC ekspertam."),
-            ("2. Divu daļu apmācība", "1. Pamatapmācība (6 soļi) un 2. Papildu apmācība (4 soļi) ir pieejamas gan Demo, gan maksas režīmā zem **Profils**."),
-            ("3. Galvenais Pārskats un PDF eksports", "Izvēlētais periods darbojas vienoti Pārskatā un Simulācijā. PDF eksports katru tabulu liek savā lapā un periodiem virs 12 mēnešiem piedāvā automātisku sadalīšanu 2 PDF failos."),
+            ("1. Automātiska PZA pārbaude bez cilvēka iesaistes", "Augšupielādējiet PZA un ievadiet aptuvenos ieņēmumus, izdevumus, mēnešu skaitu un finanšu gada sākumu. Ja dati sakrīt — uzreiz izvēlaties Standarta vai Premium plānu, apmaksājat ar karti caur Stripe un uzreiz atverat pārskatu."),
+            ("2. Divu daļu apmācība", "1. Pamatapmācība (6 soļi) un 2. Papildu apmācība (4 soļi) ir pieejamas gan Demo, gan darba režīmā zem **Profils**."),
+            ("3. Galvenais Pārskats un PDF eksports", "Izvēlētais periods darbojas vienoti Pārskatā un Simulācijā. PDF eksports iekļauj arī ieslēgtos moduļus, katru lielo tabulu liek jaunā lapā un >12 mēnešiem piedāvā sadalīšanu 2 PDF failos."),
             ("4. Scenāriju simulācija + Simulācijas PDF", "Modelējiet izmaiņas tabulā vai tekstā/balsī, pievienojiet Jaunu produktu un lejupielādējiet simulāciju PDF formātā."),
-            ("5. Papildmoduļi (Premium)", "Ventiļu sistēma (OE limiti ar mēneša vidējo un krāsotiem cipariem), Investīcijas (1 rinda zem tabulas) un paplašinātā Noliktava."),
-            ("6. Ikmēneša PZA pievienošana (līdz 3 PZA mēnesī)", f"Sadaļā **+ Jauns PZA** pievienojiet nākamo mēnesi esošajai struktūrai (līdz {MAX_PZA_PER_MONTH} PZA mēnesī vienam abonementam)."),
+            ("5. Papildmoduļi (Premium)", "Ventiļu sistēma (OE limiti ar mēneša vidējo), Investīcijas (1 rinda zem tabulas) un paplašinātā Noliktava."),
+            ("6. Ikmēneša PZA pievienošana un Rēķini", f"Sadaļā **+ Jauns PZA** pievienojiet nākamo mēnesi (līdz {MAX_PZA_PER_MONTH} PZA mēnesī). Visus mēnešu PDF rēķinus var lejupielādēt sadaļā **Profils → Rēķini**."),
         ]:
             with st.container(border=True):
                 st.markdown(f"##### {st_t}")
@@ -2971,21 +2971,21 @@ def render_about_and_help_page(is_public_view: bool = False) -> None:
 
     with tab_faq:
         for qt, qa in [
-            ("1. Vai kāds cilvēks redz manus finanšu datus?", "Standarta darba procesā — **nē**. Jūsu PZA failu nolasa, pārbauda (Fail-Safe) un apstrādā tikai automatizētā sistēma. Cilvēks (TOC eksperts) failu redz tikai tad, ja jūs pats apzināti nospiežat pogu iesniegt failu eksperta palīdzībai."),
-            ("2. Kāpēc man pirms PZA pārbaudes jāieraksta aptuvenie ieņēmumi un izdevumi?", "Tas ir **Fail-Safe** drošības mehānisms: sistēma salīdzina savu nolasījumu ar jūsu norādītajiem skaitļiem, lai pārliecinātos, ka nav izlaista neviena sadaļa vai dubultskaitīta starpsumma."),
-            ("3. Kā pareizi sadalīt darbinieku algas?", "Sadaliet pēc pamatfunkcijas divās grupās: **Vērtību radošais personāls** (tieši rada produktu/pakalpojumu) un **Atbalsta personāls** (vadība, admin., pārdošana, plānošana, remonts, apkope)."),
-            ("4. Kāpēc pārdošanas komisijas un algas ir pie OE, nevis TVC?", "Pie **TVC (pilnībā mainīgajām izmaksām)** liek tikai 1:1 ar produkta pārdošanu saistītās izmaksas (izejvielas, preces, iepakojums, tiešā piegāde)."),
-            ("5. Kas notiek, ja aģents nevar saprast manu PZA failu?", "Sistēma parāda, kur tieši skaitļi nesakrīt, un piedāvā pārskatīt PZA instrukciju un mēģināt vēlreiz vai nosūtīt failu TOC ekspertam sakārtošanai (pēc apstiprināšanas pieejams Premium 3 mēnešu plāns)."),
-            ("6. Ar ko atšķiras Standarts (7 €) no Premium (15 €)?", "Standartā ir Pārskats, Simulācija, Kontu struktūra, pamata `S − TVC` noliktava un PDF eksports. Premium pievieno Ventiļus, Investīcijas, paplašināto Noliktavu, MI Asistentu, Virtuālo ekspertu un Izmaiņu vēsturi."),
+            ("1. Vai kāds cilvēks redz manus finanšu datus?", "Standarta procesā — **nē**. PZA failu nolasa un pārbauda tikai automatizētā sistēma. Cilvēks failu redz tikai tad, ja jūs pats nospiežat pogu iesniegt failu TOC ekspertam."),
+            ("2. Kāpēc pirms pārbaudes jāieraksta aptuvenie ieņēmumi, izdevumi un finanšu gada sākums?", "Ieņēmumi un izdevumi ir **Fail-Safe** pārbaude pret starpsummu dubultskaitīšanu, bet finanšu gada sākums nosaka, kurā mēnesī uzkrājošie rādītāji sākas no nulles."),
+            ("3. Kā pareizi sadalīt darbinieku algas?", "Sadaliet pēc pamatfunkcijas divās grupās: **Vērtību radošais personāls** un **Atbalsta personāls**."),
+            ("4. Kāpēc pārdošanas komisijas un algas ir pie OE, nevis TVC?", "Pie **TVC (pilnībā mainīgajām izmaksām)** liek tikai 1:1 ar produkta pārdošanu saistītās izmaksas."),
+            ("5. Kas notiek, ja aģents nevar saprast manu PZA failu?", "Sistēma parāda novirzes un piedāvā pārskatīt prasības un mēģināt vēlreiz vai nosūtīt failu TOC ekspertam sakārtošanai."),
+            ("6. Ar ko atšķiras Standarts (7 €) no Premium (15 €)?", "Standartā ir Pārskats, Simulācija, Kontu struktūra, pamata `S − TVC` noliktava un PDF. Premium pievieno Ventiļus, Investīcijas, ERP/manuālo Noliktavu, MI Asistentu, Virtuālo ekspertu un Izmaiņu vēsturi."),
             ("7. Vai cenās ir iekļauts PVN?", "Jā, visas norādītās cenas jau ietver **PVN 21%**."),
-            ("8. Kāpēc PDF pārskatā vienā failā var ielikt līdz 12 mēnešiem?", "Lai visi 12 mēneši, KOPĀ, AVG un pilni kontu nosaukumi uz A4 lapas būtu skaidri salasāmi; ja izvēlēti vairāk par 12 mēnešiem, sistēma piedāvā sadalīt tos 2 (vai vairākos) PDF failos."),
-            ("9. Vai arī Scenāriju simulāciju var lejupielādēt PDF?", "Jā — simulācijas rezultātu blokā ir tiešā **Lejupielādēt simulāciju (PDF)** poga."),
-            ("10. Kāpēc ir svarīgi skatīties Uzkrājošos rādītājus?", "Mēneši svārstās un daudziem biznesiem ir sezonalitāte — uzkrājošā tabula izlīdzina īstermiņa svārstības un parāda kopējo gada gaitu."),
-            ("11. Cik PZA failus drīkst pievienot mēnesī?", f"Līdz **{MAX_PZA_PER_MONTH} PZA mēnesī** vienam uzņēmuma abonementam."),
-            ("12. Vai var maksāt ar priekšapmaksas rēķinu?", "Jā — apmaksas solī var izvēlēties gan tūlītēju kartes/bankas apmaksu (Stripe), gan priekšapmaksas PDF rēķinu."),
+            ("8. Kur varu lejupielādēt savus ikmēneša rēķinus?", "Sadaļā **Profils → Rēķini** (automātiski ielādējas visi apmaksātie Stripe PDF rēķini)."),
+            ("9. Vai PDF pārskatā redzami arī ieslēgtie moduļi?", "Jā — ieslēgtie Ventiļi (krāsās), Investīcijas un Noliktava automātiski parādās arī PDF failā."),
+            ("10. Kāpēc vienā PDF failā var ielikt līdz 12 mēnešiem?", "Lai visi cipari un nosaukumi uz A4 lapas būtu skaidri salasāmi; virs 12 mēnešiem sistēma sadala pārskatu 2 PDF failos."),
+            ("11. Vai arī Scenāriju simulāciju var lejupielādēt PDF?", "Jā — simulācijas rezultātu blokā ir tiešā **Lejupielādēt simulāciju (PDF)** poga."),
+            ("12. Cik PZA failus drīkst pievienot mēnesī?", f"Līdz **{MAX_PZA_PER_MONTH} PZA mēnesī** vienam abonementam."),
             ("13. Kur iesniegt sūdzību vai sazināties ar izstrādātāju?", "Zem **Profils → Klientu atbalsts / Sūdzības**."),
             ("14. Vai mani finanšu dati tiek izmantoti MI apmācībai?", "Nē — klientu identificējamie finanšu dati nekad netiek izmantoti MI modeļu apmācībai."),
-            ("15. Kā atcelt abonementu?", "Jebkurā brīdī sadaļā **Profils → Uzstādījumi un Abonements** vai rakstot uz `info@b4b.lv`."),
+            ("15. Kā mainīt plānu vai atcelt abonementu?", "Sadaļā **Profils → Uzstādījumi un Abonements → Rediģēt abonementu**."),
         ]:
             with st.expander(qt):
                 st.markdown(qa)
@@ -2996,10 +2996,9 @@ def render_about_and_help_page(is_public_view: bool = False) -> None:
     if is_public_view:
         st.markdown("---")
         _, c_mid, _ = st.columns([1.2, 1.6, 1.2])
-        with c_mid:
-            if st.button("Reģistrēties THRUVIA", key="pub_about_cta_bottom", type="primary", use_container_width=True):
-                st.session_state.public_view = "register"
-                st.rerun()
+        if c_mid.button("Reģistrēties THRUVIA", key="pub_about_cta_bottom", type="primary", use_container_width=True):
+            st.session_state.public_view = "register"
+            st.rerun()
 
 
 knowledge_file = next((Path(fn).read_text(encoding="utf-8") for fn in ("toc_knowledge.txt", "toc_knowledge.md", "knowledge.txt") if Path(fn).exists()), None)
@@ -3008,7 +3007,7 @@ for c_key, (c_lbl, c_mc) in S.get("custom_subgroups", {}).items():
     register_custom_subgroup(c_key, c_lbl, c_mc)
 
 
-# ------------------------------------------------------------------ MODERNS B2B DIZAINS + SALABOTAS MODUĻU/ASISTENTA KRĀSAS + TUMŠAIS APMĀCĪBAS FOKUSS
+# ------------------------------------------------------------------ MODERNS B2B DIZAINS + DROŠAIS APMĀCĪBAS FOKUSS (NEBLOĶĒ KLIKŠĶUS!)
 is_expanded_asist = bool(S.get("assistant_expanded", False))
 pop_min_w, pop_max_w = ("600px", "660px") if is_expanded_asist else ("390px", "430px")
 
@@ -3053,6 +3052,7 @@ st.markdown(
         background: linear-gradient(180deg, #0F172A 0%, #111827 100%) !important;
         border: 1px solid #1E293B !important; border-radius: 12px !important;
         padding: 14px 20px !important; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22) !important; margin-bottom: 18px !important;
+        opacity: 1 !important; filter: none !important; pointer-events: auto !important;
     }}
     div[data-testid="stVerticalBlock"] > div:has(div.sticky-nav-marker) button[kind="primary"],
     div[data-testid="stVerticalBlock"] > div:has(div.sticky-nav-marker) [data-testid="stBaseButton-primary"] {{
@@ -3063,15 +3063,14 @@ st.markdown(
     div[data-testid="stVerticalBlock"] > div:has(div.sticky-nav-marker) [data-testid="stPopover"] > button {{
         background-color: rgba(255, 255, 255, 0.06) !important; color: #E2E8F0 !important; border: 1px solid rgba(148, 163, 184, 0.26) !important;
     }}
-    /* AUGSTĀKAS PRIORITĀTES AKCENTI MODUĻIEM UN ASISTENTAM (UZVAR RĪKJOSLAS PAMATSTILU!) */
     div[data-testid="stVerticalBlock"] > div:has(div.sticky-nav-marker) div[data-testid="stColumn"]:has(div.nav-tool-mod) [data-testid="stPopover"] > button,
     div[data-testid="stVerticalBlock"] > div:has(div.sticky-nav-marker) div[data-testid="stVerticalBlock"]:has(div.nav-tool-mod) [data-testid="stPopover"] > button {{
-        background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(5, 150, 105, 0.14)) !important;
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(5, 150, 105, 0.14)) !important;
         border: 1.5px solid #34D399 !important; color: #A7F3D0 !important; border-radius: 999px !important; font-weight: 700 !important;
     }}
     div[data-testid="stVerticalBlock"] > div:has(div.sticky-nav-marker) div[data-testid="stColumn"]:has(div.nav-tool-asist) [data-testid="stPopover"] > button,
     div[data-testid="stVerticalBlock"] > div:has(div.sticky-nav-marker) div[data-testid="stVerticalBlock"]:has(div.nav-tool-asist) [data-testid="stPopover"] > button {{
-        background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(217, 119, 6, 0.14)) !important;
+        background: linear-gradient(135deg, rgba(245, 158, 11, 0.26), rgba(217, 119, 6, 0.14)) !important;
         border: 1.5px solid #FBBF24 !important; color: #FDE68A !important; border-radius: 999px !important; font-weight: 700 !important;
     }}
 
@@ -3085,20 +3084,29 @@ st.markdown(
     .top-period-text b {{ color: #E2E8F0 !important; font-weight: 600; }}
     .nav-divider-line {{ height: 1px; background-color: rgba(148, 163, 184, 0.20); margin: 8px 0 10px 0; }}
 
-    /* VIENOTAIS APMĀCĪBAS RĀMIS UN ĻOTI TUMŠS FONS PĀRĒJAM */
+    /* VIENOTAIS APMĀCĪBAS RĀMIS — DROŠA IZCELŠANA AR JS KLASĒM (NEKAD NESATUMŠINA GALVENO KONTEINERI!) */
     div.tut-unified-marker, div.tut-dim-marker {{ display: none !important; }}
     div[data-testid="stElementContainer"]:has(div.tut-unified-marker),
     div[data-testid="stElementContainer"]:has(div.tut-dim-marker) {{ display: none !important; height: 0 !important; margin: 0 !important; padding: 0 !important; }}
-    div[data-testid="stVerticalBlockBorderWrapper"]:has(div.tut-unified-marker),
-    div[data-testid="stVerticalBlock"]:has(> div div.tut-unified-marker) {{
-        border: 3px solid #38BDF8 !important; border-radius: 16px !important; background-color: #FFFFFF !important;
-        padding: 18px 20px !important; box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.26), 0 24px 64px rgba(0, 0, 0, 0.65) !important;
-        margin: 12px 0 24px 0 !important; position: relative !important; z-index: 60 !important; opacity: 1 !important; filter: none !important;
+    .thruvia-tut-active {{
+        border: 3px solid #38BDF8 !important;
+        border-radius: 16px !important;
+        background-color: #FFFFFF !important;
+        padding: 18px 20px !important;
+        box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.28), 0 24px 60px rgba(0, 0, 0, 0.55) !important;
+        margin: 12px 0 24px 0 !important;
+        position: relative !important;
+        z-index: 60 !important;
+        opacity: 1 !important;
+        filter: none !important;
+        pointer-events: auto !important;
     }}
-    div[data-testid="stVerticalBlockBorderWrapper"]:has(div.tut-dim-marker),
-    div[data-testid="stVerticalBlock"]:has(> div div.tut-dim-marker) {{
-        opacity: 0.14 !important; filter: brightness(0.32) grayscale(0.8) !important; pointer-events: none !important; transition: opacity 0.2s ease !important;
+    .thruvia-tut-dimmed {{
+        opacity: 0.16 !important;
+        filter: brightness(0.4) grayscale(0.8) !important;
+        transition: opacity 0.2s ease !important;
     }}
+    .thruvia-tut-dimmed:hover {{ opacity: 0.35 !important; }}
     .tut-header-inner {{ padding: 2px 4px 12px 4px; border-bottom: 2px solid #E2E8F0; margin-bottom: 14px; color: #0F172A !important; }}
     .tut-footer-sep {{ border-top: 2px solid #E2E8F0; margin: 14px 0 12px 0; }}
     .tut-inline-step {{ display: inline-block; background-color: #0F172A; color: #FFFFFF !important; font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 6px; letter-spacing: 0.45px; margin-bottom: 6px; }}
@@ -3124,10 +3132,10 @@ st.markdown(
     .disclaimer-urgent-box {{ background-color: #FEF2F2; border: 1.5px solid #DC2626; border-left: 5px solid #DC2626; border-radius: 8px; padding: 12px 16px; color: #7F1D1D !important; margin-bottom: 14px; font-size: 13.5px; line-height: 1.5; }}
     .toc-caution-box {{ background-color: #FFFBEB; border: 1.5px solid #D97706; border-left: 5px solid #D97706; border-radius: 8px; padding: 10px 14px; color: #78350F !important; margin-bottom: 12px; font-size: 13px; line-height: 1.5; }}
     .welcome-approved-box {{ background-color: #ECFDF5; border: 1.5px solid #059669; border-left: 5px solid #059669; border-radius: 10px; padding: 16px 20px; margin-bottom: 14px; color: #064E3B !important; }}
-    .crm-timeline-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin: 10px 0 14px 0; }}
-    .crm-meta-box {{ background-color: rgba(148, 163, 184, 0.10); border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 8px; padding: 9px 12px; }}
-    .crm-meta-lbl {{ font-size: 11px; opacity: 0.72; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 2px; }}
-    .crm-meta-val {{ font-size: 13.5px; font-weight: 600; }}
+    .pay-kpi-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 10px 0 16px 0; }}
+    .pay-kpi-card {{ background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 10px; padding: 12px 15px; }}
+    .pay-kpi-lbl {{ font-size: 12px; color: #64748B; font-weight: 600; margin-bottom: 4px; }}
+    .pay-kpi-val {{ font-size: 18px; color: #0F172A; font-weight: 800; line-height: 1.25; word-break: break-word; }}
     </style>
     """,
     unsafe_allow_html=True,
@@ -3144,8 +3152,7 @@ def build_global_diagnostic_context(profile_store: SupabaseProfileStore) -> str:
         by_sub: dict[str, list[str]] = {}
         for it in acc_snap:
             gk = normalize_group_key(it.get("group", "OE_OTHER"))
-            m_code = get_main_code(gk)
-            by_sub.setdefault(f"[{m_code}] {SUBGROUP_LABELS.get(gk, gk)}", []).append(f"  • '{it.get('label')}' -> {abs(float(it.get('total', 0.0))):,.0f} EUR")
+            by_sub.setdefault(f"[{get_main_code(gk)}] {SUBGROUP_LABELS.get(gk, gk)}", []).append(f"  • '{it.get('label')}' -> {abs(float(it.get('total', 0.0))):,.0f} EUR")
         parts.append("\n--- PZA PAMATKONTI ---\n" + "\n\n".join(f"{sg}:\n" + "\n".join(al) for sg, al in by_sub.items()))
     if "result" in S and S.result is not None:
         res = S.result
@@ -3161,14 +3168,14 @@ TOC_CORE_EXPERT_KNOWLEDGE = """
 2. PR = T/OE (< 1.00 zaudējumi, 1.00–1.14 maza rezerve, >= 1.15 veselīga atdeve); T% = T/S; Eiro Sales / Eiro algas.
 3. Rekomendācijas par lūzuma punktu vai peļņu vienmēr izsaki konkrētos realizācijas apjoma (`S`) lielumos pie faktiskā `T%`.
 4. Nekad nespried par mārketinga kampaņu efektivitāti (no PZA to nomērīt nevar).
-5. Plāni: Standarts (7 €/mēn.) — Pārskats, Simulācija, Kontu struktūra, pamata S-TVC noliktava, PDF; Premium (15 €/mēn.) — Ventiļi, Investīcijas, paplašinātā Noliktava, MI Asistents, Virtuālais eksperts, Izmaiņu vēsture.
+5. Plāni: Standarts (7 €/mēn.) — Pārskats, Simulācija, Kontu struktūra, pamata S-TVC noliktava, PDF; Premium (15 €/mēn.) — Ventiļi, Investīcijas, paplašinātā Noliktava, MI Asistents, Virtuālais eksperts, Izmaiņu vēsture. Rēķini atrodas zem Profils -> Rēķini.
 
 === DARBĪBAS (<ACTION>...</ACTION>) ===
 1) <ACTION>{"type": "rename_subgroup", "summary": "...", "old_name": "...", "new_name": "..."}</ACTION>
 2) <ACTION>{"type": "merge_subgroups", "summary": "...", "source_subgroup": "...", "target_subgroup": "..."}</ACTION>
 3) <ACTION>{"type": "split_or_move_accounts", "summary": "...", "main_code": "OE", "new_subgroup": "...", "accounts": ["..."]}</ACTION>
 4) <ACTION>{"type": "reorder_subgroups", "summary": "...", "main_code": "OE", "mode": "desc", "keep_other_last": true}</ACTION>
-5) <ACTION>{"type": "navigate", "summary": "...", "target_page": "support"}</ACTION>
+5) <ACTION>{"type": "navigate", "summary": "...", "target_page": "invoices"}</ACTION>
 """
 
 
@@ -3222,6 +3229,33 @@ def parse_simulation_dialog_with_claude(user_text: str, s_rows: list[str], tvc_r
     return json.loads(m.group(0)) if m else {}
 
 
+def authenticate_case_insensitive_username(store: SupabaseProfileStore, raw_username: str, password: str) -> tuple[bool, str, bool, str]:
+    """
+    Atļauj ievadīt lietotājvārdu gan ar mazajiem, gan lielajiem burtiem (piem., 'georgijs' -> 'Georgijs'),
+    bet paroli vienmēr pārbauda precīzi (case-sensitive).
+    """
+    u_clean = str(raw_username or "").strip()
+    if not u_clean:
+        return False, "Ievadiet lietotājvārdu.", False, ""
+
+    if u_clean.lower() == "admin":
+        ok_a, msg_a, is_adm = store.authenticate("admin", password)
+        return ok_a, msg_a, is_adm, "admin"
+
+    # Vispirms atrodam precīzo uzņēmuma nosaukumu neatkarīgi no burtu reģistra
+    canonical_name = u_clean
+    try:
+        for c in store.list_all_companies_admin():
+            if str(c.get("company_name") or "").strip().lower() == u_clean.lower():
+                canonical_name = str(c["company_name"]).strip()
+                break
+    except Exception:
+        pass
+
+    ok, msg, is_adm = store.authenticate(canonical_name, password)
+    return ok, msg, is_adm, ("admin" if is_adm else canonical_name)
+
+
 # ------------------------------------------------------------------ AUTOMĀTISKA SESIJAS ATJAUNOŠANA
 if not S.get("authenticated", False):
     qp_user, qp_tok = st.query_params.get("u", ""), st.query_params.get("t", "")
@@ -3235,7 +3269,7 @@ if not S.get("authenticated", False):
             S.auto_loaded_latest = False
 
 
-# ------------------------------------------------------------------ 1. CENTRĒTA PUBLISKĀ IEEJA (BEZ 75 € MAKSAS — 7 € STANDARTS / 15 € PREMIUM)
+# ------------------------------------------------------------------ 1. PUBLISKĀ IEEJA (LOGIN CENTRĒTS, REĢISTRĀCIJA BRĪVI RITINĀMA UZ AUGŠU!)
 billing_cfg = get_billing_config()
 
 if not S.get("authenticated", False):
@@ -3247,7 +3281,18 @@ if not S.get("authenticated", False):
         render_app_footer_disclaimer()
         st.stop()
 
-    st.markdown("<style>.block-container { min-height: 92vh !important; display: flex !important; flex-direction: column !important; justify-content: center !important; padding-top: 1.5rem !important; padding-bottom: 1.5rem !important; }</style>", unsafe_allow_html=True)
+    if S.public_view == "login":
+        # Droša vertikālā centrēšana login ekrānam (neapgriež augšmalu)
+        st.markdown(
+            "<style>.block-container { min-height: 92vh !important; display: flex !important; flex-direction: column !important; justify-content: safe center !important; padding-top: 2rem !important; padding-bottom: 2rem !important; }</style>",
+            unsafe_allow_html=True,
+        )
+    else:
+        # Reģistrācijas ekrānā parasta plūsma, lai atverot expanderi vienmēr varētu brīvi ritināt līdz pašai augšai
+        st.markdown(
+            "<style>.block-container { padding-top: 2.2rem !important; padding-bottom: 3rem !important; }</style>",
+            unsafe_allow_html=True,
+        )
 
     _, col_l2, _ = st.columns([1.0, 1.75, 1.0])
     with col_l2:
@@ -3261,9 +3306,8 @@ if not S.get("authenticated", False):
                     login_password = st.text_input("Parole", type="password")
                     remember_me = st.checkbox("Atcerēties mani", value=True)
                     if st.form_submit_button("Pieslēgties", type="primary", use_container_width=True):
-                        ok, msg, is_adm = temp_store.authenticate(login_company, login_password)
+                        ok, msg, is_adm, prof_name = authenticate_case_insensitive_username(temp_store, login_company, login_password)
                         if ok:
-                            prof_name = "admin" if is_adm else login_company.strip()
                             if not is_adm:
                                 update_company_onboarding_status(temp_store, prof_name, mark_login=True)
                             S.authenticated, S.is_admin, S.active_profile = True, is_adm, prof_name
@@ -3293,20 +3337,20 @@ if not S.get("authenticated", False):
                     "1. Pievienojat PZA un kontrolskaitļus → 2. Sistēma automātiski pārbauda atbilstību → 3. Izvēlaties Standarta vai Premium abonementu un uzreiz strādājat."
                 )
 
-                with st.expander(f"Plāni un cenas ar PVN 21% (Standarts {billing_cfg['std_mo_eur']} €/mēn. | Premium {billing_cfg['prem_mo_eur']} €/mēn. · bez uzstādīšanas maksas)", expanded=False):
+                with st.expander(f"Plāni un cenas ar PVN 21% (Standarts {billing_cfg['std_mo_eur']} €/mēn. | Premium {billing_cfg['prem_mo_eur']} €/mēn.)", expanded=False):
                     pr1, pr2 = st.columns(2)
                     with pr1:
                         st.markdown(
-                            f"**Standarts — {billing_cfg['std_mo_eur']} €/mēn.** *(vai {billing_cfg['std_yr_mo_eur']} €/mēn. par gadu)*  \n"
+                            f"**Standarts — {billing_cfg['std_mo_eur']} €/mēn.**  \n"
                             "• Galvenais TOC pārskats, KPI, Uzkrājošie, Grafiki  \n"
                             "• Scenāriju simulācija + Jauns produkts  \n"
                             "• Kontu struktūra, pamata `S − TVC` noliktava, PDF eksports"
                         )
                     with pr2:
                         st.markdown(
-                            f"**Premium — {billing_cfg['prem_mo_eur']} €/mēn.** *(vai {billing_cfg['prem_yr_mo_eur']} €/mēn. par gadu)*  \n"
+                            f"**Premium — {billing_cfg['prem_mo_eur']} €/mēn.**  \n"
                             "• Viss no Standarta plāna +  \n"
-                            "• Ventiļu sistēma (OE limiti), Investīcijas (I), paplašinātā Noliktava (ERP/manuāli)  \n"
+                            "• Ventiļu sistēma (OE limiti), Investīcijas (I), ERP/manuālā Noliktava  \n"
                             "• MI Asistents (čats/balss), Virtuālā eksperta ieteikumi, Izmaiņu vēsture"
                         )
 
@@ -3322,7 +3366,7 @@ if not S.get("authenticated", False):
                     reg_start_mode = st.radio(
                         "Kā vēlaties sākt?",
                         options=[
-                            "Augšupielādēt sava uzņēmuma PZA automātiskajai pārbaudei (bez uzstādīšanas maksas)",
+                            "Augšupielādēt sava uzņēmuma PZA automātiskajai pārbaudei",
                             f"Vispirms izpētīt {billing_cfg['trial_days']} dienu bezmaksas Demo versiju",
                         ],
                         index=0, key="reg_start_mode_radio",
@@ -3376,30 +3420,26 @@ if not S.get("authenticated", False):
     st.stop()
 
 
-# ------------------------------------------------------------------ 2. ADMINISTRATORA PANELIS (TOC EKSPERTA IZSKATĪŠANA + APMAKSAS APSTIPRINĀŠANA)
+# ------------------------------------------------------------------ 2. ADMINISTRATORA PANELIS
 admin_store = SupabaseProfileStore()
 
 if S.get("is_admin", False) and S.get("view_mode") == "admin_panel":
     top_a1, top_a2 = st.columns([5, 1], vertical_alignment="center")
     with top_a1:
         st.title("THRUVIA — Administratora panelis")
-        st.caption("TOC eksperta PZA pieprasījumu izskatīšana (tikai tad, kad klients pats lūdz palīdzību), rēķinu apstiprināšana un atbalsts.")
-    with top_a2:
-        if st.button("Iziet", use_container_width=True):
-            st.query_params.clear()
-            S.clear()
-            st.rerun()
+        st.caption("TOC eksperta PZA pieprasījumu izskatīšana, klientu profili un klientu atbalsts.")
+    if top_a2.button("Iziet", use_container_width=True):
+        st.query_params.clear()
+        S.clear()
+        st.rerun()
 
     last_mail_info = S.get("last_approval_email_result")
     if last_mail_info:
         with st.container(border=True):
-            if last_mail_info["sent"]:
-                st.success(last_mail_info["msg"])
-            else:
-                st.warning(last_mail_info["msg"])
-                if last_mail_info.get("to_email"):
-                    mq = urllib.parse.urlencode({"subject": last_mail_info["subject"], "body": last_mail_info["body"]}, quote_via=urllib.parse.quote)
-                    st.link_button(f"Atvērt gatavu e-pastu ({last_mail_info['to_email']})", f"mailto:{last_mail_info['to_email']}?{mq}", type="primary")
+            (st.success if last_mail_info["sent"] else st.warning)(last_mail_info["msg"])
+            if not last_mail_info["sent"] and last_mail_info.get("to_email"):
+                mq = urllib.parse.urlencode({"subject": last_mail_info["subject"], "body": last_mail_info["body"]}, quote_via=urllib.parse.quote)
+                st.link_button(f"Atvērt gatavu e-pastu ({last_mail_info['to_email']})", f"mailto:{last_mail_info['to_email']}?{mq}", type="primary")
             if st.button("Aizvērt paziņojumu", key="close_mail_notice"):
                 S.pop("last_approval_email_result", None)
                 st.rerun()
@@ -3417,9 +3457,7 @@ if S.get("is_admin", False) and S.get("view_mode") == "admin_panel":
             "onboard_status": onb_st, "onboard_label": ONBOARD_LABELS_LV.get(onb_st, onb_st),
             "email": extract_note_field(raw_n, "EMAIL"), "contact": extract_note_field(raw_n, "CONTACT"),
             "reg_at": extract_note_field(raw_n, "REG_AT") or str(c.get("created_at") or "")[:16],
-            "pza_sub_at": extract_note_field(raw_n, "PZA_SUB_AT"), "pza_app_at": extract_note_field(raw_n, "PZA_APP_AT"),
             "last_login": extract_note_field(raw_n, "LAST_LOGIN"), "last_act": extract_note_field(raw_n, "LAST_ACT"),
-            "legal_ok": extract_note_field(raw_n, "LEGAL_OK"), "free_note": extract_free_notes(raw_n),
         })
         enriched.append(c_copy)
 
@@ -3441,7 +3479,6 @@ if S.get("is_admin", False) and S.get("view_mode") == "admin_panel":
     if pending_review_clients:
         st.markdown("---")
         st.subheader(f"1. TOC eksperta PZA pārbaudes pieprasījumi ({len(pending_review_clients)})")
-        st.caption("Klients pats lūdza TOC eksperta palīdzību, jo automātiskā nolasīšana neizdevās. Varat sakārtot un apstiprināt vai noraidīt, ja fails nav derīgs.")
         for pc in pending_review_clients:
             pc_name = pc["company_name"]
             pc_store = SupabaseProfileStore(company_name=pc_name)
@@ -3457,71 +3494,32 @@ if S.get("is_admin", False) and S.get("view_mode") == "admin_panel":
 
             with st.container(border=True):
                 r1, r2, r3, r4 = st.columns([2.3, 1.35, 0.85, 0.85], vertical_alignment="center")
-                with r1:
-                    st.markdown(f"**{pc_name}** — `{pc['onboard_label']}`")
-                    st.caption(f"Kontakts: {pc['contact'] or '—'} ({pc['email'] or 'Nav e-pasta'})")
-                    if latest_payload:
-                        st.caption(f"Fails: {latest_payload.get('filename')} ({latest_payload.get('size_kb', '?')} KB) | {latest_payload.get('user_note', '')}")
-                with r2:
-                    if st.button("Sakārtot un apstiprināt PZA", key=f"adm_direct_rev_{pc_name}", type="primary", use_container_width=True):
-                        S.active_profile, S.view_mode, S.admin_reviewing_client, S.nav_page, S.auto_loaded_latest = pc_name, "workspace", pc_name, "ingest", False
-                        for k_clr in ("result", "cls_df", "structure", "analysis", "fid", "clarifications_done", "loaded_report_meta", "ws_cfg_loaded_for"):
-                            S.pop(k_clr, None)
-                        if latest_payload and latest_payload.get("b64"):
-                            S.preloaded_pza_name, S.preloaded_pza_bytes = latest_payload.get("filename", "klienta_PZA.xlsx"), base64.b64decode(latest_payload["b64"])
-                        st.rerun()
-                with r3:
+                r1.markdown(f"**{pc_name}** — `{pc['onboard_label']}`")
+                r1.caption(f"Kontakts: {pc['contact'] or '—'} ({pc['email'] or 'Nav e-pasta'})")
+                if latest_payload:
+                    r1.caption(f"Fails: {latest_payload.get('filename')} ({latest_payload.get('size_kb', '?')} KB) | {latest_payload.get('user_note', '')}")
+                if r2.button("Sakārtot un apstiprināt PZA", key=f"adm_direct_rev_{pc_name}", type="primary", use_container_width=True):
+                    S.active_profile, S.view_mode, S.admin_reviewing_client, S.nav_page, S.auto_loaded_latest = pc_name, "workspace", pc_name, "ingest", False
+                    for kc in ("result", "cls_df", "structure", "analysis", "fid", "clarifications_done", "loaded_report_meta", "ws_cfg_loaded_for"):
+                        S.pop(kc, None)
                     if latest_payload and latest_payload.get("b64"):
-                        st.download_button("Fails", data=base64.b64decode(latest_payload["b64"]), file_name=latest_payload.get("filename", "klienta_PZA.xlsx"), key=f"adm_dl_bak_{pc_name}", use_container_width=True)
-                with r4:
-                    if st.button("Noraidīt", key=f"adm_rej_tog_{pc_name}", use_container_width=True):
-                        S[f"adm_rej_open_{pc_name}"] = not S.get(f"adm_rej_open_{pc_name}", False)
+                        S.preloaded_pza_name, S.preloaded_pza_bytes = latest_payload.get("filename", "klienta_PZA.xlsx"), base64.b64decode(latest_payload["b64"])
+                    st.rerun()
+                if latest_payload and latest_payload.get("b64"):
+                    r3.download_button("Fails", data=base64.b64decode(latest_payload["b64"]), file_name=latest_payload.get("filename", "klienta_PZA.xlsx"), key=f"adm_dl_bak_{pc_name}", use_container_width=True)
+                if r4.button("Noraidīt", key=f"adm_rej_tog_{pc_name}", use_container_width=True):
+                    S[f"adm_rej_open_{pc_name}"] = not S.get(f"adm_rej_open_{pc_name}", False)
 
                 if S.get(f"adm_rej_open_{pc_name}", False):
-                    rej_msg = st.text_input("Iemesls klientam (kāpēc PZA fails neder)", placeholder="piem., Failā nav dalītas izejvielas no algām vai trūkst mēnešu kolonnu.", key=f"adm_rej_txt_{pc_name}")
-                    if st.button("Nosūtīt noraidījumu klientam", key=f"adm_rej_send_{pc_name}", type="primary"):
-                        reason_s = rej_msg.strip() or "Iesniegtajā failā trūkst obligāto mēnešu vai izmaksu grupu. Lūdzu, pārskatiet PZA instrukciju un iesniedziet koriģētu failu."
+                    rej_msg = st.text_input("Iemesls klientam", placeholder="piem., Failā nav dalītas izejvielas no algām.", key=f"adm_rej_txt_{pc_name}")
+                    if st.button("Nosūtīt noraidījumu", key=f"adm_rej_send_{pc_name}", type="primary"):
+                        reason_s = rej_msg.strip() or "Iesniegtajā failā trūkst obligāto mēnešu vai izmaksu grupu."
                         update_company_onboarding_status(admin_store, pc_name, new_onboard_status="REJECTED_PZA", reject_reason=reason_s)
                         for pf in pending_files:
                             pc_store.delete_report(pf["id"])
                         ok_em, em_m, subj, body = send_approval_email_to_client(pc.get("email", ""), pc_name, pc.get("contact", ""), billing_cfg, rejected_reason=reason_s)
                         S.last_approval_email_result = {"sent": ok_em, "msg": em_m, "to_email": pc.get("email", ""), "subject": subj, "body": body}
                         S.pop(f"adm_rej_open_{pc_name}", None)
-                        st.rerun()
-
-    if awaiting_pay_clients:
-        st.markdown("---")
-        st.subheader(f"2. PZA gatavs — gaida apmaksu / pārskaitījumu ({len(awaiting_pay_clients)})")
-        for ac in awaiting_pay_clients:
-            ac_name = ac["company_name"]
-            ac_store = SupabaseProfileStore(company_name=ac_name)
-            ac_meta = [x for x in ac_store.list_reports() if str(x.get("file_name", "")) == "META::WORKSPACE_CFG"]
-            inv_info = None
-            if ac_meta:
-                ld_ac = ac_store.load_report(ac_meta[0]["id"])
-                if ld_ac and ld_ac.get("commentary"):
-                    try:
-                        inv_info = json.loads(ld_ac["commentary"]).get("billing_info", {}).get("pending_invoice")
-                    except Exception:
-                        inv_info = None
-            with st.container(border=True):
-                a1, a2, a3 = st.columns([2.4, 1.0, 1.0], vertical_alignment="center")
-                with a1:
-                    exp_tag = " · **[Eksperta PZA → Premium]**" if ac.get("expert_req") else ""
-                    inv_txt = f" | **Rēķins Nr. {inv_info['inv_no']}** ({fmt_eur_dec(float(inv_info.get('total_gross', 0)))} €, {inv_info.get('plan_label', '')})" if inv_info else ""
-                    st.markdown(f"**{ac_name}**{exp_tag}")
-                    st.caption(f"Kontakts: {ac['contact'] or '—'} ({ac['email'] or 'Nav e-pasta'}){inv_txt}")
-                with a2:
-                    if st.button("Aktivizēt Standarts (7€)", key=f"adm_act_std_{ac_name}", use_container_width=True):
-                        update_company_onboarding_status(admin_store, ac_name, new_onboard_status="APPROVED", new_plan_code="ACTIVE", new_tier_code="STANDARD", welcome_seen="0")
-                        ok_em, em_m, subj, body = send_approval_email_to_client(ac.get("email", ""), ac_name, ac.get("contact", ""), billing_cfg, for_payment_gate=False)
-                        S.last_approval_email_result = {"sent": ok_em, "msg": em_m, "to_email": ac.get("email", ""), "subject": subj, "body": body}
-                        st.rerun()
-                with a3:
-                    if st.button("Aktivizēt Premium (15€)", key=f"adm_act_prem_{ac_name}", type="primary", use_container_width=True):
-                        update_company_onboarding_status(admin_store, ac_name, new_onboard_status="APPROVED", new_plan_code="ACTIVE", new_tier_code="PREMIUM", welcome_seen="0")
-                        ok_em, em_m, subj, body = send_approval_email_to_client(ac.get("email", ""), ac_name, ac.get("contact", ""), billing_cfg, for_payment_gate=False)
-                        S.last_approval_email_result = {"sent": ok_em, "msg": em_m, "to_email": ac.get("email", ""), "subject": subj, "body": body}
                         st.rerun()
 
     st.markdown("---")
@@ -3532,21 +3530,20 @@ if S.get("is_admin", False) and S.get("view_mode") == "admin_panel":
             st.info("Nav klientu.")
         else:
             st.dataframe(
-                pd.DataFrame([{"Uzņēmums": c["company_name"], "Plāns": c["tier"], "Statuss": c["onboard_label"], "Abonements": c["plan_label"], "Reģistrēts": fmt_iso_dt_lv(c["reg_at"]), "Pēdējā aktivitāte": fmt_iso_dt_lv(c["last_act"] or c["last_login"]), "API (€)": round(float(c.get("total_cost_eur") or 0.0), 2), "Aktīvs": bool(c.get("is_active", True))} for c in enriched]),
+                pd.DataFrame([{"Uzņēmums": c["company_name"], "Plāns": c["tier"], "Statuss": c["onboard_label"], "Abonements": c["plan_label"], "Reģistrēts": fmt_iso_dt_lv(c["reg_at"]), "Aktivitāte": fmt_iso_dt_lv(c["last_act"] or c["last_login"]), "API (€)": round(float(c.get("total_cost_eur") or 0.0), 2), "Aktīvs": bool(c.get("is_active", True))} for c in enriched]),
                 use_container_width=True, hide_index=True,
             )
             target_client = st.selectbox("Izvēlieties klientu pārvaldībai", options=[c["company_name"] for c in enriched], key="adm_target_client_sel")
-            sel_obj = next((c for c in enriched if c["company_name"] == target_client), {})
             qa1, qa2, qa3, qa4, qa5 = st.columns([1.1, 1.15, 1.15, 0.9, 0.7])
             if qa1.button("Atvērt vidi", type="primary", use_container_width=True, key="crm_open_ws"):
                 S.active_profile, S.view_mode, S.nav_page, S.auto_loaded_latest = target_client, "workspace", "overview", False
-                for k_clr in ("result", "cls_df", "loaded_report_meta", "ws_cfg_loaded_for"):
-                    S.pop(k_clr, None)
+                for kc in ("result", "cls_df", "loaded_report_meta", "ws_cfg_loaded_for"):
+                    S.pop(kc, None)
                 st.rerun()
-            if qa2.button("Pārslēgt uz Standarts", use_container_width=True, key="crm_set_std"):
+            if qa2.button("Aktivizēt Standarts", use_container_width=True, key="crm_set_std"):
                 update_company_onboarding_status(admin_store, target_client, new_onboard_status="APPROVED", new_plan_code="ACTIVE", new_tier_code="STANDARD", welcome_seen="0")
                 st.rerun()
-            if qa3.button("Pārslēgt uz Premium", use_container_width=True, key="crm_set_prem"):
+            if qa3.button("Aktivizēt Premium", use_container_width=True, key="crm_set_prem"):
                 update_company_onboarding_status(admin_store, target_client, new_onboard_status="APPROVED", new_plan_code="ACTIVE", new_tier_code="PREMIUM", welcome_seen="0")
                 st.rerun()
             if qa4.button("+5d Demo", use_container_width=True, key="crm_ext_trial"):
@@ -3573,26 +3570,24 @@ if S.get("is_admin", False) and S.get("view_mode") == "admin_panel":
                 tk_id, tk_comp, tk_st = tk.get("id", ""), tk.get("company", ""), tk.get("status", "Jauns")
                 with st.container(border=True):
                     sc1, sc2 = st.columns([3.2, 1.0], vertical_alignment="center")
-                    with sc1:
-                        st.markdown(f"**[{tk.get('category', 'Jautājums')}] {tk.get('subject', '')}** — `{tk_st}`")
-                        st.caption(f"{tk_comp} | {tk.get('contact') or '—'} ({tk.get('email') or '—'}) | {tk.get('ts', '—')}")
-                        st.markdown(tk.get("message", ""))
-                    with sc2:
-                        if tk_st != "Atrisināts":
-                            if st.button("Atrisināts", key=f"adm_res_tk_{tk_id}", type="primary", use_container_width=True):
-                                c_st = SupabaseProfileStore(company_name=tk_comp)
-                                meta_id = tk.get("_meta_rep_id")
-                                if meta_id:
-                                    ld = c_st.load_report(meta_id)
-                                    if ld and ld.get("commentary"):
-                                        cfg_m = _merge_workspace_cfg(json.loads(ld["commentary"]))
-                                        for it_t in cfg_m.get("support_tickets", []):
-                                            if it_t.get("id") == tk_id:
-                                                it_t["status"] = "Atrisināts"
-                                        c_st.update_report_commentary(meta_id, json.dumps(cfg_m, ensure_ascii=False))
-                                        st.rerun()
-                        else:
-                            st.success("Atrisināts")
+                    sc1.markdown(f"**[{tk.get('category', 'Jautājums')}] {tk.get('subject', '')}** — `{tk_st}`")
+                    sc1.caption(f"{tk_comp} | {tk.get('contact') or '—'} ({tk.get('email') or '—'}) | {tk.get('ts', '—')}")
+                    sc1.markdown(tk.get("message", ""))
+                    if tk_st != "Atrisināts":
+                        if sc2.button("Atrisināts", key=f"adm_res_tk_{tk_id}", type="primary", use_container_width=True):
+                            c_st = SupabaseProfileStore(company_name=tk_comp)
+                            meta_id = tk.get("_meta_rep_id")
+                            if meta_id:
+                                ld = c_st.load_report(meta_id)
+                                if ld and ld.get("commentary"):
+                                    cfg_m = _merge_workspace_cfg(json.loads(ld["commentary"]))
+                                    for it_t in cfg_m.get("support_tickets", []):
+                                        if it_t.get("id") == tk_id:
+                                            it_t["status"] = "Atrisināts"
+                                    c_st.update_report_commentary(meta_id, json.dumps(cfg_m, ensure_ascii=False))
+                                    st.rerun()
+                    else:
+                        sc2.success("Atrisināts")
 
     with adm_tab_new:
         _, mid_nc, _ = st.columns([0.8, 1.8, 0.8])
@@ -3610,7 +3605,7 @@ if S.get("is_admin", False) and S.get("view_mode") == "admin_panel":
                         now_iso = now_riga().strftime("%Y-%m-%dT%H:%M")
                         packed_new = build_structured_notes(plan_code=nc_plan, tier_code=nc_tier, email=nc_email, trial_start_dt=now_iso, onboard_status=nc_onb, contact_name=nc_contact, reg_at=now_iso)
                         ok_a, msg_a = admin_store.create_or_update_company_admin(company_name=nc_name, password=nc_pw, monthly_limit=10000, is_active=True, notes=packed_new, reset_usage=True)
-                        st.success(msg_a) if ok_a else st.error(msg_a)
+                        (st.success if ok_a else st.error)(msg_a)
                         if ok_a:
                             st.rerun()
 
@@ -3623,7 +3618,7 @@ if S.get("is_admin", False) and S.get("view_mode") == "admin_panel":
     st.stop()
 
 
-# ------------------------------------------------------------------ 3. PROFILA IELĀDE, STANDARTS VS PREMIUM UN STRIPE ATGRIEŠANĀS
+# ------------------------------------------------------------------ 3. PROFILA IELĀDE UN STRIPE AUTOMĀTISKĀ AKTIVIZĀCIJA
 profile = SupabaseProfileStore(company_name=S.active_profile)
 
 if "fy_start_month" not in S:
@@ -3643,13 +3638,12 @@ S.onboard_status, S.subscription_info = onboard_status, sub_info
 S.company_email = extract_note_field(cur_company_row.get("notes"), "EMAIL")
 S.company_contact = extract_note_field(cur_company_row.get("notes"), "CONTACT")
 
-# Automātiska profila aktivizācija pēc atgriešanās no Stripe (`?paid=1&tier=standard|premium&session_id=...`)
 qp_paid, qp_sess, qp_tier = st.query_params.get("paid", ""), st.query_params.get("session_id", ""), st.query_params.get("tier", "").upper()
 if not S.get("is_admin", False) and qp_paid == "1" and (onboard_status == "AWAITING_PAYMENT" or not sub_info["paid_access"]):
     stripe_verified = False
     if billing_cfg["stripe_secret_key"] and qp_sess:
         stripe_verified, _ = verify_stripe_checkout_session(qp_sess, billing_cfg["stripe_secret_key"])
-    elif "buy.stripe.com/test_" in (billing_cfg["stripe_standard_url"] + billing_cfg["stripe_premium_url"] + billing_cfg["stripe_premium_annual_url"]):
+    elif "buy.stripe.com/test_" in (billing_cfg["stripe_standard_url"] + billing_cfg["stripe_premium_url"] + billing_cfg["stripe_premium_3m_url"]):
         stripe_verified = True
     if stripe_verified:
         final_tier = "PREMIUM" if (qp_tier == "PREMIUM" or sub_info.get("expert_req")) else "STANDARD"
@@ -3672,8 +3666,6 @@ base_is_demo = (not S.get("is_admin", False)) and (
 )
 is_demo_mode = bool(base_is_demo or preview_demo_mode)
 S.is_demo_mode = is_demo_mode
-
-# Premium piekļuve: Adminam, Demo režīmam (lai var izmēģināt visu!) un Premium abonentiem
 is_premium_user = bool(S.get("is_admin", False) or is_demo_mode or sub_info.get("is_premium", False))
 S.is_premium_user = is_premium_user
 
@@ -3682,7 +3674,6 @@ ws_cfg = load_workspace_cfg(profile, all_saved_items)
 active_modules = ws_cfg["modules"]
 overview_layers = ws_cfg.setdefault("overview_layers", {"valves": True, "investments": True, "warehouse": True})
 
-# Standarta lietotājam atslēdzam Premium moduļus (bet atstājam pamata S-TVC noliktavu!)
 if not is_premium_user:
     active_modules["valves"] = False
     active_modules["investments"] = False
@@ -3698,13 +3689,13 @@ if is_demo_mode:
         S.result, S.loaded_account_details = apply_custom_row_order_to_result(demo_res), demo_acc
         S.loaded_report_meta = {"id": None, "report_name": "SIA Baltic Metal — Demo ražošana (2026. gads)", "file_name": "DEMO::DATA_V3"}
         S.current_report_id, S.has_unsaved_changes, S.demo_initialized = None, False, True
-        for k_clr in ("cls_df", "analysis", "working_months_active", "working_period_preset"):
-            S.pop(k_clr, None)
+        for kc in ("cls_df", "analysis", "working_months_active", "working_period_preset"):
+            S.pop(kc, None)
 else:
     if S.get("demo_initialized", False):
         S.demo_initialized, S.auto_loaded_latest = False, False
-        for k_clr in ("result", "loaded_report_meta", "working_months_active", "working_period_preset"):
-            S.pop(k_clr, None)
+        for kc in ("result", "loaded_report_meta", "working_months_active", "working_period_preset"):
+            S.pop(kc, None)
     if not S.get("auto_loaded_latest", False):
         S.auto_loaded_latest = True
         if "result" not in S and fin_reports:
@@ -3734,30 +3725,26 @@ def ensure_shared_working_period(all_months: list[str], months_by_year: dict[int
     return preset_opts, S.working_months_active
 
 
-# ------------------------------------------------------------------ ASISTENTA LOGS (PREMIUM FUNKCIJA)
+# ------------------------------------------------------------------ ASISTENTA LOGS (PREMIUM)
 def _render_assistant_popover_content(form_key: str) -> None:
     if not is_premium_user:
         st.markdown("**THRUVIA MI Asistents (Premium)**")
-        st.info(
-            f"MI Asistents (čats, balss jautājumi un automātiska kontu sakārtošana) ir pieejams **Premium plānā ({billing_cfg['prem_mo_eur']} €/mēn.)**."
-        )
+        st.info(f"MI Asistents ir pieejams **Premium plānā ({billing_cfg['prem_mo_eur']} €/mēn.)**.")
         if st.button("Pārslēgties uz Premium →", key=f"asist_upg_{form_key}", type="primary", use_container_width=True):
             S.nav_page = "settings"
             st.rerun()
         return
 
     top_c1, top_c2 = st.columns([1.8, 1.2], vertical_alignment="center")
-    with top_c1:
-        st.markdown("**THRUVIA Asistents**")
-    with top_c2:
-        st.toggle("Paplašināt logu", key=f"exp_tog_{form_key}", value=bool(S.get("assistant_expanded", False)), on_change=lambda: S.update(assistant_expanded=not S.get("assistant_expanded", False)))
+    top_c1.markdown("**THRUVIA Asistents**")
+    top_c2.toggle("Paplašināt logu", key=f"exp_tog_{form_key}", value=bool(S.get("assistant_expanded", False)), on_change=lambda: S.update(assistant_expanded=not S.get("assistant_expanded", False)))
 
     if "global_chat" not in S:
         S.global_chat = []
 
     with st.container(height=430 if S.get("assistant_expanded", False) else 255):
         if not S.global_chat:
-            st.caption("Jautājiet par skaitļiem, TOC klasifikācijas atbilstību, realizācijas (S) mērķiem vai palūdziet sakārtot apakšgrupas.")
+            st.caption("Jautājiet par skaitļiem, TOC klasifikāciju, realizācijas (S) mērķiem vai palūdziet sakārtot apakšgrupas.")
         else:
             if len(S.global_chat) > 2:
                 with st.expander(f"Iepriekšējā sarakste ({len(S.global_chat) - 2} ziņas)", expanded=False):
@@ -3833,7 +3820,7 @@ def _render_assistant_popover_content(form_key: str) -> None:
                         st.warning(ev)
 
 
-# ------------------------------------------------------------------ 4. MODERNA AUGŠĒJĀ RĪKJOSLA
+# ------------------------------------------------------------------ 4. MODERNA AUGŠĒJĀ RĪKJOSLA + PROFILA IZVĒLNE AR "RĒĶINI"
 if is_demo_mode and not preview_demo_mode:
     pza_nav_lbl = "Apmaksāt un atvērt PZA" if onboard_status == "AWAITING_PAYMENT" else "Pievienot savu PZA"
     PRIMARY_NAV = {"overview": "Pārskats (Demo)", "simulation": "Scenāriju simulācija (Demo)", "accounts_explorer": "Kontu struktūra (Demo)", "submit_pza": pza_nav_lbl}
@@ -3936,15 +3923,22 @@ def _render_account_menu_popover(key_sfx: str) -> None:
                 S.preview_demo_mode, S.manual_tutorial_active, S.nav_page = False, False, "overview"
                 st.rerun()
     st.markdown("---")
+    if st.button("Rēķini", key=f"acc_menu_inv_{key_sfx}", use_container_width=True):
+        S.nav_page = "invoices"
+        st.query_params["p"] = "invoices"
+        st.rerun()
     if st.button("Klientu atbalsts / Sūdzības", key=f"acc_menu_sup_{key_sfx}", use_container_width=True):
         S.nav_page = "support"
+        st.query_params["p"] = "support"
         st.rerun()
     if is_premium_user:
         if st.button("Izmaiņu vēsture", key=f"acc_menu_aud_{key_sfx}", use_container_width=True):
             S.nav_page = "audit_log"
+            st.query_params["p"] = "audit_log"
             st.rerun()
     if st.button("Uzstādījumi un Abonements", key=f"acc_menu_set_{key_sfx}", use_container_width=True):
         S.nav_page = "settings"
+        st.query_params["p"] = "settings"
         st.rerun()
     if S.get("is_admin", False):
         if st.button("Administratora panelis", key=f"acc_menu_adm_{key_sfx}", type="primary", use_container_width=True):
@@ -3961,10 +3955,10 @@ def _render_account_menu_popover(key_sfx: str) -> None:
 if (
     not S.get("is_admin", False)
     and (sub_info["expired"] or (onboard_status in ("AWAITING_PAYMENT", "REJECTED_PZA") and not sub_info["paid_access"]))
-    and S.nav_page not in ("submit_pza", "settings", "about", "support")
+    and S.nav_page not in ("submit_pza", "settings", "about", "support", "invoices")
 ):
     S.nav_page = "submit_pza"
-elif not S.get("is_admin", False) and onboard_status == "INTRO" and not sub_info["expired"] and S.nav_page not in ("about", "settings", "submit_pza", "support"):
+elif not S.get("is_admin", False) and onboard_status == "INTRO" and not sub_info["expired"] and S.nav_page not in ("about", "settings", "submit_pza", "support", "invoices"):
     S.nav_page = "intro"
 
 status_tray_html = _build_module_status_tray_html()
@@ -3976,8 +3970,7 @@ with st.container():
     st.markdown('<div class="sticky-nav-marker"></div>', unsafe_allow_html=True)
     if S.nav_page == "intro" or (sub_info["expired"] and not S.get("is_admin", False)):
         ih1, ih2, ih3 = st.columns([4.4, 1.0, 0.95], vertical_alignment="center")
-        with ih1:
-            st.markdown(f'<div class="top-brand-wrap"><div class="top-brand-row1"><span class="top-brand-title">THRUVIA</span>{trial_badge_html}</div><div class="top-brand-row2"><span class="top-client-name">{S.active_profile}</span></div></div>', unsafe_allow_html=True)
+        ih1.markdown(f'<div class="top-brand-wrap"><div class="top-brand-row1"><span class="top-brand-title">THRUVIA</span>{trial_badge_html}</div><div class="top-brand-row2"><span class="top-client-name">{S.active_profile}</span></div></div>', unsafe_allow_html=True)
         if ih2.button("Par THRUVIA", key="top_about_min_btn", use_container_width=True):
             S.nav_page = "about"
             st.rerun()
@@ -4003,14 +3996,13 @@ with st.container():
             st.rerun()
     else:
         hdr_left, hdr_mod, hdr_asist, hdr_sp, hdr_about, hdr_prof, hdr_arr = st.columns([3.6, 0.95, 0.98, 0.14, 0.98, 0.88, 0.35], vertical_alignment="center")
-        with hdr_left:
-            st.markdown(
-                f'<div class="top-brand-wrap">'
-                f'<div class="top-brand-row1"><span class="top-brand-title">THRUVIA</span>{tier_badge_html}{demo_badge_html}{unsaved_badge_html}{trial_badge_html}</div>'
-                f'<div class="top-brand-row2"><span class="top-client-name">{S.active_profile}</span>{period_html_seg}</div>'
-                f'{status_tray_html}</div>',
-                unsafe_allow_html=True,
-            )
+        hdr_left.markdown(
+            f'<div class="top-brand-wrap">'
+            f'<div class="top-brand-row1"><span class="top-brand-title">THRUVIA</span>{tier_badge_html}{demo_badge_html}{unsaved_badge_html}{trial_badge_html}</div>'
+            f'<div class="top-brand-row2"><span class="top-client-name">{S.active_profile}</span>{period_html_seg}</div>'
+            f'{status_tray_html}</div>',
+            unsafe_allow_html=True,
+        )
         with hdr_mod:
             st.markdown('<div class="nav-tool-mod"></div>', unsafe_allow_html=True)
             with st.popover(mod_btn_lbl, use_container_width=True):
@@ -4066,7 +4058,7 @@ def finalize_admin_pza_approval(client_name: str, client_store: SupabaseProfileS
 if S.get("is_admin", False) and onboard_status == "PENDING_WAIT":
     with st.container(border=True):
         ar1, ar2, ar3 = st.columns([2.5, 1.6, 0.9], vertical_alignment="center")
-        ar1.markdown(f"**TOC eksperta PZA pārbaude (`{S.active_profile}`):** Pēc sakārtošanas apstipriniet — klientam atvērsies Premium (3 mēn.) apmaksas solis.")
+        ar1.markdown(f"**TOC eksperta PZA pārbaude (`{S.active_profile}`):** Pēc sakārtošanas apstipriniet — klientam atvērsies apmaksas solis.")
         if ar2.button("Apstiprināt struktūru (Atvērt apmaksai)", type="primary", use_container_width=True, key="adm_bar_approve_now"):
             finalize_admin_pza_approval(S.active_profile, profile, direct_activate=False)
         if ar3.button("← Admin panelis", use_container_width=True, key="adm_bar_back"):
@@ -4076,10 +4068,10 @@ if S.get("is_admin", False) and onboard_status == "PENDING_WAIT":
 
 
 # ------------------------------------------------------------------ 6. SAGAIDĪŠANA PĒC AKTIVIZĒŠANAS
-if not S.get("is_admin", False) and onboard_status == "APPROVED" and sub_info["paid_access"] and (welcome_seen_flag == "0" or S.pop("stripe_just_activated", False)) and S.nav_page not in ("about", "support"):
+if not S.get("is_admin", False) and onboard_status == "APPROVED" and sub_info["paid_access"] and (welcome_seen_flag == "0" or S.pop("stripe_just_activated", False)) and S.nav_page not in ("about", "support", "invoices"):
     st.markdown(
         f'<div class="welcome-approved-box"><div style="font-size:17px; font-weight:700; color:#065F46; margin-bottom:6px;">Jūsu THRUVIA profils ir aktīvs!</div>'
-        f'<div style="font-size:13.5px; color:#064E3B; line-height:1.55;">Jūsu PZA pārskats un visi izvēlētā plāna rīki tagad ir gatavi darbam.<br>• <b>Abonements:</b> {sub_info["label"]} (līdz {MAX_PZA_PER_MONTH} PZA mēnesī).</div></div>',
+        f'<div style="font-size:13.5px; color:#064E3B; line-height:1.55;">Jūsu PZA pārskats un visi izvēlētā plāna rīki tagad ir gatavi darbam. Ikmēneša rēķini pieejami sadaļā <i>Profils → Rēķini</i>.<br>• <b>Abonements:</b> {sub_info["label"]} (līdz {MAX_PZA_PER_MONTH} PZA mēnesī).</div></div>',
         unsafe_allow_html=True,
     )
     wc1, wc2, _ = st.columns([1.4, 1.6, 2.0])
@@ -4092,9 +4084,9 @@ if not S.get("is_admin", False) and onboard_status == "APPROVED" and sub_info["p
         st.rerun()
 
 
-# ------------------------------------------------------------------ 7. DIVU DAĻU APMĀCĪBA AR ĻOTI TUMŠU FONU + POGĀM AUGŠĀ (IEPR./IZIET) UN APAKŠĀ (IEPR./NĀKAMAIS/IZIET)
+# ------------------------------------------------------------------ 7. DIVU DAĻU APMĀCĪBA (SALABOTS FOKUSS: NEKAD NEBLOĶĒ UN NESATUMŠINA AKTĪVO SOLI!)
 TUTORIAL_BASIC = [
-    {"step": 1, "page": "overview", "focus": "period", "title": "Darba periods, mēnešu izlase un PDF pārskats", "html": "Šī rīkjosla nosaka aktīvo darba periodu visai aplikācijai:<ul><li><b>Aktīvais darba periods:</b> izvēlieties visus mēnešus, gadu vai manuālu izlasi (uzreiz darbojas arī Scenāriju simulācijā).</li><li><b>Lejupielādēt PDF:</b> profesionāls A4 pārskats, kur katra tabula ir savā lapā; periodiem virs 12 mēnešiem sistēma sadala datus 2 PDF failos.</li></ul>"},
+    {"step": 1, "page": "overview", "focus": "period", "title": "Darba periods, mēnešu izlase un PDF pārskats", "html": "Šī rīkjosla nosaka aktīvo darba periodu visai aplikācijai:<ul><li><b>Aktīvais darba periods:</b> izvēlieties visus mēnešus, gadu vai manuālu izlasi (uzreiz darbojas arī Scenāriju simulācijā).</li><li><b>Lejupielādēt PDF:</b> profesionāls A4 pārskats, kur iekļauti arī ieslēgtie moduļi un katra tabula ir savā lapā; >12 mēnešiem sistēma sadala datus 2 PDF failos.</li></ul>"},
     {"step": 2, "page": "overview", "focus": "main", "title": "Galvenā TOC finanšu tabula — uzņēmums 5 skaidrās rindās", "html": "Viss uzņēmuma PZA sakārtots 5 skaidrās rindās (tabulas ritinās uz sāniem <b>sinhroni kopā</b>):<ul><li><b>S (dzeltena):</b> ieņēmumi; <b>TVC (brūna):</b> pilnībā mainīgās izmaksas (1:1 ar pārdošanu).</li><li><b>T (zila):</b> <code>S − TVC</code> (Caurlaidība); <b>OE (persiku):</b> uzturēšanas izmaksas (t.sk. Vērtību radošais un Atbalsta personāls).</li><li><b>NP (zaļa):</b> <code>T − OE</code> — reālais operatīvais rezultāts bez nolietojuma.</li></ul>"},
     {"step": 3, "page": "overview", "focus": "kpi", "title": "Produktivitātes un atdeves rādītāji (RATIO)", "html": "Koeficienti ar luksofora krāsām:<ul><li><b>PR = T / OE:</b> &lt; 1.00 = zaudējumi; 1.00–1.14 = maza rezerve; <b>≥ 1.15</b> = stabila peļņa.</li><li><b>T% = T / S:</b> cik procentu no apgrozījuma paliek uzņēmumā pēc TVC.</li><li><b>Eiro Sales / Eiro algas:</b> pārdošanas atdeve uz katru algās iztērēto eiro (kopā, Atbalsta un Vērtību radošais personāls).</li></ul>"},
     {"step": 4, "page": "overview", "focus": "cum", "title": "Uzkrājošie rādītāji — sezonalitātes un mēnešu svārstību izlīdzināšana", "html": "Reālos uzņēmumos <b>mēneši svārstās un ir sezonalitāte</b>:<ul><li>Uzkrājošā tabula pieskaita katru mēnesi iepriekšējiem no finanšu gada sākuma, izlīdzinot īstermiņa svārstības.</li><li>Tas ļauj redzēt patieso gada dinamiku un neļauj vienam vājam vai izcilam mēnesim maldināt lēmumus.</li></ul>"},
@@ -4103,10 +4095,10 @@ TUTORIAL_BASIC = [
 ]
 
 TUTORIAL_ADVANCED = [
-    {"step": 1, "page": "overview", "focus": "modules", "title": "Papildmoduļi (Moduļi): Ventiļi, Investīcijas un Noliktava", "html": "Augšā spiediet zaļo pogu <b>Moduļi</b>:<ul><li><b>Noliktava S − TVC (Standarts + Premium):</b> 1 kompakta izlīdzinošā rinda zem galvenās tabulas.</li><li><b>Ventiļu sistēma & Investīcijas (Premium):</b> OE limiti ar zaļiem/sarkaniem cipariem tabulā un atdalītas Investīcijas (1 rinda zem tabulas).</li></ul>"},
+    {"step": 1, "page": "overview", "focus": "modules", "title": "Papildmoduļi (Moduļi): Ventiļi, Investīcijas un Noliktava", "html": "Augšā spiediet zaļo pogu <b>Moduļi</b>:<ul><li><b>Noliktava S − TVC (Standarts + Premium):</b> 1 kompakta izlīdzinošā rinda zem galvenās tabulas.</li><li><b>Ventiļu sistēma & Investīcijas (Premium):</b> OE limiti ar zaļiem/sarkaniem cipariem tabulā un PDF, un atdalītas Investīcijas (1 rinda zem tabulas).</li></ul>"},
     {"step": 2, "page": "accounts_explorer", "focus": "accounts_why", "title": "Kontu struktūra (1/2) — TOC iedalījums", "html": "Redzat katru PZA kontu un tā summas pa mēnešiem. Nākamajā mēnesī sadaļā <i>+ Jauns PZA</i> sistēma automātiski pievieno jaunos mēnešus pārbaudītajai struktūrai (līdz 3 PZA mēnesī)."},
     {"step": 3, "page": "accounts_explorer", "focus": "accounts_tools", "title": "Kontu struktūra (2/2) — 4 vadības rīki", "html": "Pārvietojiet kontus, apvienojiet apakšgrupas, izveidojiet jaunu vai pārdēvējiet esošās apakšgrupas."},
-    {"step": 4, "page": "overview", "focus": "assistant", "title": "MI Asistents (Premium), Izmaiņu vēsture un Klientu atbalsts", "html": "<ul><li><b>Asistents (dzintara poga, Premium):</b> čats un balss jautājumi par skaitļiem un TOC teoriju.</li><li><b>Profils → Klientu atbalsts / Izmaiņu vēsture:</b> tieša saziņa ar izstrādātāju un izmaiņu žurnāls.</li></ul>"},
+    {"step": 4, "page": "overview", "focus": "assistant", "title": "MI Asistents (Premium), Izmaiņu vēsture, Rēķini un Klientu atbalsts", "html": "<ul><li><b>Asistents (dzintara poga, Premium):</b> čats un balss jautājumi par skaitļiem un TOC teoriju.</li><li><b>Profils → Rēķini / Klientu atbalsts / Izmaiņu vēsture:</b> ikmēneša PDF rēķini, saziņa ar izstrādātāju un izmaiņu žurnāls.</li></ul>"},
 ]
 
 tut_active_focus: str | None = None
@@ -4119,22 +4111,12 @@ tut_track_lbl = "PAMATAPMĀCĪBA" if tut_track == "basic" else "PAPILDU APMĀCĪ
 
 is_tutorial_running = (not S.get("is_admin", False) and not sub_info["expired"] and onboard_status == "TUTORIAL") or bool(S.get("manual_tutorial_active", False))
 
-if is_tutorial_running and S.nav_page not in ("intro", "submit_pza", "about", "settings", "audit_log", "support"):
+if is_tutorial_running and S.nav_page not in ("intro", "submit_pza", "about", "settings", "audit_log", "support", "invoices"):
     cur_t_step = max(1, min(len(active_tut_list), int(S.get("tutorial_step", 1))))
     tut_active_cfg = active_tut_list[cur_t_step - 1]
     tut_active_focus = tut_active_cfg["focus"]
 
-    # Tumšs fons visai lapai apmācības laikā, lai aktīvais baltais rāmis spēcīgi izceltos!
-    st.markdown(
-        """
-        <style>
-        [data-testid="stAppViewContainer"], .stApp, section.main {
-            background-color: #0B1120 !important;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
+    st.markdown("<style>[data-testid='stAppViewContainer'], .stApp, section.main { background-color: #0B1120 !important; }</style>", unsafe_allow_html=True)
 
     if S.nav_page != tut_active_cfg["page"]:
         rb1, rb2 = st.columns([3.5, 1.3], vertical_alignment="center")
@@ -4154,11 +4136,10 @@ def _exit_tutorial(go_to_pza: bool = False) -> None:
 
 
 def _render_tutorial_top_controls(expected_focus: str) -> None:
-    """Augšā pie soļa galvenes: TIKAI '← Iepriekšējais' un 'Iziet' (Nākamais solis ir tikai apakšā!)."""
     if tut_active_cfg is None:
         return
     step_n = tut_active_cfg["step"]
-    tc1, tc2, _ = st.columns([0.95, 0.85, 3.2], vertical_alignment="center")
+    tc1, tc2, _ = st.columns([0.95, 1.0, 3.05], vertical_alignment="center")
     with tc1:
         if step_n > 1 and st.button("← Iepriekšējais", use_container_width=True, key=f"tut_top_prev_{expected_focus}"):
             S.tutorial_step, S.nav_page = step_n - 1, active_tut_list[step_n - 2]["page"]
@@ -4169,13 +4150,12 @@ def _render_tutorial_top_controls(expected_focus: str) -> None:
 
 
 def _render_tutorial_footer_buttons(expected_focus: str) -> None:
-    """Apakšā zem visa šī soļa satura: '← Iepriekšējais', 'Nākamais solis →' un 'Iziet'."""
     if tut_active_cfg is None:
         return
     step_n, tot_n = tut_active_cfg["step"], len(active_tut_list)
     st.markdown('<div class="tut-footer-sep"></div>', unsafe_allow_html=True)
 
-    b1, b2, b3, b4 = st.columns([0.95, 1.45, 1.05, 1.2], vertical_alignment="center")
+    b1, b2, b3, b4 = st.columns([0.95, 1.45, 1.0, 1.25], vertical_alignment="center")
     with b1:
         if step_n > 1 and st.button("← Iepriekšējais", use_container_width=True, key=f"tut_prev_{expected_focus}"):
             S.tutorial_step, S.nav_page = step_n - 1, active_tut_list[step_n - 2]["page"]
@@ -4204,30 +4184,55 @@ def _render_tutorial_footer_buttons(expected_focus: str) -> None:
             _exit_tutorial(go_to_pza=True)
 
 
-def _inject_precise_tutorial_scroll_js() -> None:
+def _inject_precise_tutorial_focus_and_scroll_js() -> None:
+    """
+    Precīzi iekrāso TIKAI aktīvo apmācības konteineru (`.thruvia-tut-active`) un pieklusina
+    TIKAI tos blokus, kuros ir `.tut-dim-marker` UN kuros NAV `#tut-focus-anchor` vai `.sticky-nav-marker`.
+    Tādējādi nekad netiek satumšināts viss ekrāns vai bloķētas pogas!
+    """
     components.html(
         r"""
         <script>
         (function() {
-            function scrollToUnifiedFrame() {
+            function applyTutorialFocus() {
                 const doc = window.parent.document;
-                const marker = doc.getElementById('tut-focus-anchor');
-                if (!marker) return;
-                const frame = marker.closest('[data-testid="stVerticalBlockBorderWrapper"]') || marker.parentElement || marker;
-                const navMarker = doc.querySelector('div.sticky-nav-marker');
-                const navBar = navMarker ? navMarker.closest('div[data-testid="stVerticalBlock"] > div') : null;
-                const navBottom = navBar ? (navBar.getBoundingClientRect().bottom + 14) : 185;
-                const scroller = doc.querySelector('[data-testid="stAppViewContainer"]') || doc.querySelector('section.main') || doc.documentElement;
-                const fRect = frame.getBoundingClientRect();
-                if (scroller && scroller.scrollHeight > scroller.clientHeight + 20) {
-                    scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + fRect.top - navBottom), behavior: 'smooth' });
-                } else {
-                    window.parent.scrollTo({ top: Math.max(0, window.parent.scrollY + fRect.top - navBottom), behavior: 'smooth' });
+                // Notīrām vecās klases
+                doc.querySelectorAll('.thruvia-tut-active, .thruvia-tut-dimmed').forEach(function(el) {
+                    el.classList.remove('thruvia-tut-active', 'thruvia-tut-dimmed');
+                });
+
+                const anchor = doc.getElementById('tut-focus-anchor');
+                let activeBox = null;
+                if (anchor) {
+                    activeBox = anchor.closest('[data-testid="stVerticalBlockBorderWrapper"]') || anchor.closest('[data-testid="stVerticalBlock"]');
+                    if (activeBox && !activeBox.querySelector('.sticky-nav-marker')) {
+                        activeBox.classList.add('thruvia-tut-active');
+                    }
+                }
+
+                doc.querySelectorAll('.tut-dim-marker').forEach(function(dm) {
+                    const box = dm.closest('[data-testid="stVerticalBlockBorderWrapper"]') || dm.closest('[data-testid="stVerticalBlock"]');
+                    if (box && box !== activeBox && !box.querySelector('#tut-focus-anchor') && !box.querySelector('.sticky-nav-marker')) {
+                        box.classList.add('thruvia-tut-dimmed');
+                    }
+                });
+
+                if (activeBox) {
+                    const navMarker = doc.querySelector('div.sticky-nav-marker');
+                    const navBar = navMarker ? navMarker.closest('div[data-testid="stVerticalBlock"] > div') : null;
+                    const navBottom = navBar ? (navBar.getBoundingClientRect().bottom + 14) : 185;
+                    const scroller = doc.querySelector('[data-testid="stAppViewContainer"]') || doc.querySelector('section.main') || doc.documentElement;
+                    const fRect = activeBox.getBoundingClientRect();
+                    if (scroller && scroller.scrollHeight > scroller.clientHeight + 20) {
+                        scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + fRect.top - navBottom), behavior: 'smooth' });
+                    } else {
+                        window.parent.scrollTo({ top: Math.max(0, window.parent.scrollY + fRect.top - navBottom), behavior: 'smooth' });
+                    }
                 }
             }
-            setTimeout(scrollToUnifiedFrame, 120);
-            setTimeout(scrollToUnifiedFrame, 420);
-            setTimeout(scrollToUnifiedFrame, 850);
+            setTimeout(applyTutorialFocus, 90);
+            setTimeout(applyTutorialFocus, 350);
+            setTimeout(applyTutorialFocus, 800);
         })();
         </script>
         """,
@@ -4237,11 +4242,6 @@ def _inject_precise_tutorial_scroll_js() -> None:
 
 @contextmanager
 def tutorial_spotlight_box(expected_focus: str, dim_when_inactive: bool = True):
-    """
-    VIENOTAIS APMĀCĪBAS RĀMIS:
-    - Aktīvajam solim: viens spilgts balts rāmis ar paskaidrojumu + augšējo (Iepriekšējais/Iziet) joslu + saturu + apakšējo (Iepriekšējais/Nākamais/Iziet) joslu.
-    - Visam pārējam lapā: stiprs satumšinājums (`tut-dim-marker`), lai uzmanība ir tikai uz šo soli.
-    """
     is_active = bool(tut_active_cfg is not None and tut_active_focus == expected_focus)
     is_dimmed = bool(tut_active_cfg is not None and tut_active_focus != expected_focus and dim_when_inactive)
 
@@ -4261,16 +4261,16 @@ def tutorial_spotlight_box(expected_focus: str, dim_when_inactive: bool = True):
             st.write("")
             yield
             _render_tutorial_footer_buttons(expected_focus)
-        _inject_precise_tutorial_scroll_js()
+        _inject_precise_tutorial_focus_and_scroll_js()
     elif is_dimmed:
-        with st.container():
+        with st.container(border=True):
             st.markdown('<div class="tut-dim-marker"></div>', unsafe_allow_html=True)
             yield
     else:
         yield
 
 
-if not S.get("is_admin", False) and onboard_status == "PENDING_WAIT" and not preview_demo_mode and S.nav_page not in ("intro", "submit_pza", "about", "settings", "audit_log", "support"):
+if not S.get("is_admin", False) and onboard_status == "PENDING_WAIT" and not preview_demo_mode and S.nav_page not in ("intro", "submit_pza", "about", "settings", "audit_log", "support", "invoices"):
     with st.container(border=True):
         pw_c1, pw_c2 = st.columns([2.8, 1.2], vertical_alignment="center")
         pw_c1.markdown("**Jūsu PZA fails ir nosūtīts TOC ekspertam izskatīšanai.** Tiklīdz eksperts pabeigs pārbaudi, saņemsiet e-pastu un atvērsies apmaksas solis.")
@@ -4291,17 +4291,17 @@ if S.nav_page == "intro":
         st.markdown("## Laipni lūgti THRUVIA")
         st.caption(
             f"Jums ir pieejama {billing_cfg['trial_days']} dienu bezmaksas Demo vide, vai varat uzreiz augšupielādēt "
-            "sava uzņēmuma PZA automātiskajai pārbaudei — bez cilvēka iesaistes un bez sākotnējās uzstādīšanas maksas."
+            "sava uzņēmuma PZA automātiskajai pārbaudei bez cilvēka iesaistes."
         )
 
         with st.container(border=True):
             st.markdown("#### Pilnīga datu konfidencialitāte un automātiska PZA apstrāde")
             st.markdown(
-                """
+                f"""
                 * **Neviena cilvēka piekļuve:** Jūsu finanšu datus apstrādā un pārbauda tikai THRUVIA automatizētā sistēma.
-                * **Fail-Safe drošības pārbaude:** Pirms abonementa apmaksas sistēma salīdzina nolasīto PZA ar jūsu ievadītajiem kontrolskaitļiem (periodu, aptuvenajiem ieņēmumiem un izdevumiem) — jūs maksājat tikai tad, kad ir apstiprināts, ka dati ir korekti saprasti.
-                * **Caurspīdīgi plāni (ar PVN 21%):** **Standarts** — `{std} €/mēn.` *(Pārskats, Simulācija, Kontu struktūra, pamata S−TVC noliktava, PDF)* vai **Premium** — `{prem} €/mēn.` *(+ Ventiļi, Investīcijas, ERP/manuālā noliktava, MI Asistents, Virtuālais eksperts, Izmaiņu vēsture)*.
-                """.format(std=billing_cfg["std_mo_eur"], prem=billing_cfg["prem_mo_eur"])
+                * **Fail-Safe drošības pārbaude:** Pirms abonementa apmaksas sistēma salīdzina nolasīto PZA ar jūsu ievadītajiem kontrolskaitļiem (periodu, aptuvenajiem ieņēmumiem, izdevumiem un finanšu gada sākumu) — jūs maksājat tikai tad, kad ir apstiprināts, ka dati ir korekti saprasti.
+                * **Plāni (ar PVN 21%):** **Standarts** — `{billing_cfg['std_mo_eur']} €/mēn.` *(Pārskats, Simulācija, Kontu struktūra, pamata S−TVC noliktava, PDF)* vai **Premium** — `{billing_cfg['prem_mo_eur']} €/mēn.` *(+ Ventiļi, Investīcijas, ERP/manuālā noliktava, MI Asistents, Virtuālais eksperts, Izmaiņu vēsture)*.
+                """
             )
 
         with st.container(border=True):
@@ -4318,25 +4318,22 @@ if S.nav_page == "intro":
 
         st.write("")
         ic1, ic2, ic3 = st.columns([1.65, 1.25, 1.45], vertical_alignment="center")
-        with ic1:
-            if st.button("Sākt 1. Pamatapmācību (6 soļi) →", type="primary", use_container_width=True, key="intro_start_demo"):
-                update_company_onboarding_status(admin_store, S.active_profile, "TUTORIAL", mark_activity=True)
-                S.tutorial_track, S.tutorial_step, S.nav_page = "basic", 1, "overview"
-                st.rerun()
-        with ic2:
-            if st.button("Brīvi apskatīt Demo versiju", use_container_width=True, key="intro_free_demo"):
-                update_company_onboarding_status(admin_store, S.active_profile, "DEMO_FREE", mark_activity=True)
-                S.manual_tutorial_active, S.nav_page = False, "overview"
-                st.rerun()
-        with ic3:
-            if st.button("Pievienot sava uzņēmuma PZA →", use_container_width=True, key="intro_skip_to_pza"):
-                update_company_onboarding_status(admin_store, S.active_profile, "SUBMIT_PZA", mark_activity=True)
-                S.nav_page = "submit_pza"
-                st.rerun()
+        if ic1.button("Sākt 1. Pamatapmācību (6 soļi) →", type="primary", use_container_width=True, key="intro_start_demo"):
+            update_company_onboarding_status(admin_store, S.active_profile, "TUTORIAL", mark_activity=True)
+            S.tutorial_track, S.tutorial_step, S.nav_page = "basic", 1, "overview"
+            st.rerun()
+        if ic2.button("Brīvi apskatīt Demo versiju", use_container_width=True, key="intro_free_demo"):
+            update_company_onboarding_status(admin_store, S.active_profile, "DEMO_FREE", mark_activity=True)
+            S.manual_tutorial_active, S.nav_page = False, "overview"
+            st.rerun()
+        if ic3.button("Pievienot sava uzņēmuma PZA →", use_container_width=True, key="intro_skip_to_pza"):
+            update_company_onboarding_status(admin_store, S.active_profile, "SUBMIT_PZA", mark_activity=True)
+            S.nav_page = "submit_pza"
+            st.rerun()
 
 
 # ==============================================================================
-# POSMS 0: ZERO-HUMAN-TOUCH PZA PĀRBAUDE (FAIL-SAFE) + STANDARTS (7€) / PREMIUM (15€) APMAKSA
+# POSMS 0: ZERO-HUMAN-TOUCH PZA PĀRBAUDE + TIKAI STRIPE APMAKSA (STANDARTS / PREMIUM PĒC IZVĒLES)
 # ==============================================================================
 elif S.nav_page == "submit_pza":
     if sub_info["expired"] and not S.get("is_admin", False) and onboard_status != "AWAITING_PAYMENT":
@@ -4348,7 +4345,7 @@ elif S.nav_page == "submit_pza":
             unsafe_allow_html=True,
         )
 
-    # --- VARIANTS A: PZA PĀRBAUDĪTS (AUTOMĀTISKI VAI NO TOC EKSPERTA) -> ABONEMENTA APMAKSA ---
+    # --- VARIANTS A: PZA PĀRBAUDĪTS -> REKVIZĪTI -> PLĀNA IZVĒLE (STANDARTS / PREMIUM) -> KOPSAVILKUMS UN STRIPE ---
     if onboard_status == "AWAITING_PAYMENT" and not sub_info["paid_access"] and not S.get("is_admin", False):
         is_expert_path = bool(sub_info.get("expert_req", False))
         hdr_ok_title = (
@@ -4357,11 +4354,11 @@ elif S.nav_page == "submit_pza":
             else "Jūsu PZA fails ir automātiski pārbaudīts un gatavs darbam!"
         )
         hdr_ok_body = (
-            "Jūsu nestandarta PZA fails ir sakārtots TOC loģikā. Lai atvērtu pārskatu un visu funkcionalitāti, "
-            f"aktivizējiet Premium abonementu (3 mēneši — {billing_cfg['prem_3m_tot_eur']} € vai gada plāns — {billing_cfg['prem_yr_tot_eur']} €)."
+            f"Jūsu nestandarta PZA fails ir sakārtots TOC loģikā. Lai uzreiz atvērtu pārskatu un visu funkcionalitāti, "
+            f"apmaksājiet **Premium (3 mēneši — {billing_cfg['prem_3m_tot_eur']} €)** ar maksājumu karti caur Stripe."
             if is_expert_path
             else "Sistēma bez cilvēka iesaistes veiksmīgi nolasīja jūsu PZA un pārbaudīja to pret jūsu kontrolskaitļiem. "
-            "Izvēlieties Standarta vai Premium abonementu, lai uzreiz atvērtu pilno pārskatu un simulācijas."
+            "Izvēlieties **Standarts** vai **Premium** plānu un veiciet karšu apmaksu caur Stripe, lai nekavējoties atvērtu savu pārskatu."
         )
         st.markdown(
             f'<div class="welcome-approved-box">'
@@ -4370,168 +4367,123 @@ elif S.nav_page == "submit_pza":
             unsafe_allow_html=True,
         )
 
-        # Rādām īsu Fail-Safe verifikācijas kopsavilkumu (ja tikko pārbaudīts automātiski)
+        # Pilnais nolasītais periods bez apraušanas (atjauno arī pēc atkārtotas pieslēgšanās)
         fs_done = S.get("last_autosetup_summary")
-        if fs_done and not is_expert_path:
-            fc1, fc2, fc3 = st.columns(3)
-            fc1.metric("Nolasītais periods", fs_done.get("period_span", "—"))
-            fc2.metric("Nolasītie ieņēmumi (S)", f"{fmt_num(fs_done.get('parsed_s', 0))} €")
-            fc3.metric("Pamatkonti (bez starpsummām)", fs_done.get("leaves_cnt", 0))
+        if not fs_done and fin_reports:
+            ld_tmp = profile.load_report(fin_reports[0]["id"])
+            if ld_tmp and isinstance(ld_tmp.get("amounts"), pd.DataFrame):
+                am_t = ld_tmp["amounts"]
+                m_t = [c for c in am_t.columns if not any(w in str(c).upper() for w in ("YTD", "AVG", "KOPĀ", "TOTAL"))]
+                s_tot_t = float(am_t.loc["S", m_t].astype(float).sum()) if ("S" in am_t.index and m_t) else 0.0
+                _, snap_t = unpack_commentary_and_account_details(ld_tmp.get("commentary"))
+                fs_done = {"period_span": fmt_period_span(m_t), "parsed_s": s_tot_t, "leaves_cnt": len(snap_t) or saved_acc_count}
+
+        if fs_done:
+            st.markdown(
+                f'<div class="pay-kpi-grid">'
+                f'<div class="pay-kpi-card"><div class="pay-kpi-lbl">Nolasītais periods</div><div class="pay-kpi-val">{fs_done.get("period_span", "—")}</div></div>'
+                f'<div class="pay-kpi-card"><div class="pay-kpi-lbl">Nolasītie ieņēmumi (S)</div><div class="pay-kpi-val">{fmt_num(fs_done.get("parsed_s", 0))} €</div></div>'
+                f'<div class="pay-kpi-card"><div class="pay-kpi-lbl">Pamatkonti (bez starpsummām)</div><div class="pay-kpi-val">{fs_done.get("leaves_cnt", 0)}</div></div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
 
         b_info = ws_cfg.setdefault("billing_info", default_workspace_cfg()["billing_info"])
         def_co = b_info.get("company_legal_name") or S.active_profile
         def_cont = b_info.get("contact_name") or S.get("company_contact", "")
         def_mail = b_info.get("email") or S.get("company_email", "")
 
-        pay_l, pay_r = st.columns([1.65, 1.35], vertical_alignment="top")
-        with pay_l:
-            with st.container(border=True):
-                st.markdown("#### 1. Uzņēmuma rekvizīti (rēķinam un profilam)")
-                rk1, rk2 = st.columns(2)
-                with rk1:
-                    ed_co = st.text_input("Uzņēmuma juridiskais nosaukums *", value=def_co, key="pay_ed_co")
-                    ed_reg = st.text_input("Reģistrācijas Nr. (nepieciešams rēķinam)", value=b_info.get("reg_no") or "", placeholder="piem., 40003123456", key="pay_ed_reg")
-                    ed_contact = st.text_input("Kontaktpersona *", value=def_cont, key="pay_ed_contact")
-                with rk2:
-                    ed_vat = st.text_input("PVN reģistrācijas Nr. (ja attiecināms)", value=b_info.get("vat_no") or "", placeholder="piem., LV40003123456", key="pay_ed_vat")
-                    ed_addr = st.text_input("Juridiskā adrese (nepieciešama rēķinam)", value=b_info.get("address") or "", placeholder="piem., Brīvības iela 1, Rīga, LV-1010", key="pay_ed_addr")
-                    ed_email = st.text_input("E-pasts rēķiniem un paziņojumiem *", value=def_mail, key="pay_ed_email")
+        # 1. REKVIZĪTI
+        with st.container(border=True):
+            st.markdown("#### 1. Uzņēmuma rekvizīti (rēķiniem un profilam)")
+            st.caption("Pārbaudiet vai papildiniet datus pirms apmaksas — ikmēneša rēķini būs pieejami sadaļā **Profils → Rēķini**.")
+            rk1, rk2 = st.columns(2)
+            ed_co = rk1.text_input("Uzņēmuma juridiskais nosaukums *", value=def_co, key="pay_ed_co")
+            ed_reg = rk1.text_input("Reģistrācijas Nr.", value=b_info.get("reg_no") or "", placeholder="piem., 40003123456", key="pay_ed_reg")
+            ed_contact = rk1.text_input("Kontaktpersona *", value=def_cont, key="pay_ed_contact")
+            ed_vat = rk2.text_input("PVN reģistrācijas Nr. (ja attiecināms)", value=b_info.get("vat_no") or "", placeholder="piem., LV40003123456", key="pay_ed_vat")
+            ed_addr = rk2.text_input("Juridiskā adrese", value=b_info.get("address") or "", placeholder="piem., Brīvības iela 1, Rīga, LV-1010", key="pay_ed_addr")
+            ed_email = rk2.text_input("E-pasts rēķiniem un paziņojumiem *", value=def_mail, key="pay_ed_email")
 
-                if st.button("Saglabāt rekvizītus", key="pay_save_rekv_btn"):
-                    b_info.update({"company_legal_name": ed_co.strip(), "reg_no": ed_reg.strip(), "vat_no": ed_vat.strip(), "address": ed_addr.strip(), "contact_name": ed_contact.strip(), "email": ed_email.strip()})
-                    save_workspace_cfg(profile, ws_cfg, force_persist=True)
-                    update_company_onboarding_status(admin_store, S.active_profile, new_email=ed_email.strip(), new_contact=ed_contact.strip())
-                    S.company_email, S.company_contact = ed_email.strip(), ed_contact.strip()
-                    st.success("Rekvizīti saglabāti.")
+            if st.button("Saglabāt rekvizītus", key="pay_save_rekv_btn"):
+                b_info.update({"company_legal_name": ed_co.strip(), "reg_no": ed_reg.strip(), "vat_no": ed_vat.strip(), "address": ed_addr.strip(), "contact_name": ed_contact.strip(), "email": ed_email.strip()})
+                save_workspace_cfg(profile, ws_cfg, force_persist=True)
+                update_company_onboarding_status(admin_store, S.active_profile, new_email=ed_email.strip(), new_contact=ed_contact.strip())
+                S.company_email, S.company_contact = ed_email.strip(), ed_contact.strip()
+                st.success("Rekvizīti saglabāti.")
 
-            with st.container(border=True):
-                st.markdown("#### 2. Izvēlieties plānu un apmaksas veidu (cenas ar PVN 21%)")
-                if is_expert_path:
-                    plan_options = [
-                        (f"Premium 3 mēneši (iekļauta TOC eksperta PZA sakārtošana) — {billing_cfg['prem_3m_tot_eur']} €", "prem_3m_expert", "PREMIUM", float(billing_cfg["prem_3m_tot_val"]), billing_cfg["stripe_premium_3m_url"] or billing_cfg["stripe_premium_url"]),
-                        (f"Premium Gada plāns ({billing_cfg['prem_yr_mo_eur']} €/mēn.) — {billing_cfg['prem_yr_tot_eur']} €/gadā", "prem_annual", "PREMIUM", float(billing_cfg["prem_yr_tot_val"]), billing_cfg["stripe_premium_annual_url"]),
-                    ]
-                else:
-                    tier_choice = st.radio(
-                        "1. Izvēlieties funkcionalitātes līmeni",
-                        options=[
-                            f"Standarts ({billing_cfg['std_mo_eur']} €/mēn.) — Pārskats, Simulācija, Kontu struktūra, S−TVC noliktava, PDF",
-                            f"Premium ({billing_cfg['prem_mo_eur']} €/mēn.) — Viss no Standarta + Ventiļi, Investīcijas, ERP noliktava, MI Asistents, Virtuālais eksperts, Vēsture",
-                        ],
-                        index=0,
-                        key="pay_tier_radio",
+        # 2. PLĀNA IZVĒLE (BEZ NOKLUSĒJUMA; KOPSAVILKUMS UN STRIPE POGA PARĀDĀS APAKŠĀ TIKAI PĒC IZVĒLES!)
+        with st.container(border=True):
+            st.markdown("#### 2. Izvēlieties abonementa plānu (cenas ar PVN 21%)")
+
+            chosen_plan_meta = None
+            if is_expert_path:
+                exp_opt = f"Premium 3 mēneši (iekļauta TOC eksperta PZA sakārtošana) — {billing_cfg['prem_3m_tot_eur']} €"
+                sel_exp = st.radio("Izvēlieties plānu apmaksai", options=[exp_opt], index=None, key="pay_expert_radio")
+                if sel_exp == exp_opt:
+                    chosen_plan_meta = (
+                        exp_opt,
+                        float(billing_cfg["prem_3m_tot_val"]),
+                        billing_cfg["stripe_premium_3m_url"] or billing_cfg["stripe_premium_url"],
+                        "PREMIUM",
                     )
-                    sel_is_prem = tier_choice.startswith("Premium")
-                    if sel_is_prem:
-                        plan_options = [
-                            (f"Premium — ikmēneša abonements ({billing_cfg['prem_mo_eur']} €/mēn.)", "prem_monthly", "PREMIUM", float(billing_cfg["prem_mo_val"]), billing_cfg["stripe_premium_url"]),
-                            (f"Premium — gada abonements ({billing_cfg['prem_yr_mo_eur']} €/mēn., kopā {billing_cfg['prem_yr_tot_eur']} €/gadā)", "prem_annual", "PREMIUM", float(billing_cfg["prem_yr_tot_val"]), billing_cfg["stripe_premium_annual_url"]),
-                        ]
-                    else:
-                        plan_options = [
-                            (f"Standarts — ikmēneša abonements ({billing_cfg['std_mo_eur']} €/mēn.)", "std_monthly", "STANDARD", float(billing_cfg["std_mo_val"]), billing_cfg["stripe_standard_url"]),
-                            (f"Standarts — gada abonements ({billing_cfg['std_yr_mo_eur']} €/mēn., kopā {billing_cfg['std_yr_tot_eur']} €/gadā)", "std_annual", "STANDARD", float(billing_cfg["std_yr_tot_val"]), billing_cfg["stripe_standard_annual_url"]),
-                        ]
+            else:
+                opt_std = f"Standarts — {billing_cfg['std_mo_eur']} €/mēn.  (Pārskats, Scenāriju simulācija, Kontu struktūra, pamata S−TVC noliktava, PDF eksports)"
+                opt_prem = f"Premium — {billing_cfg['prem_mo_eur']} €/mēn.  (Viss no Standarta + Ventiļi, Investīcijas, ERP/manuālā noliktava, MI Asistents, Virtuālais eksperts, Izmaiņu vēsture)"
+                sel_tier = st.radio(
+                    "Izvēlieties sev piemērotāko plānu:",
+                    options=[opt_std, opt_prem],
+                    index=None,
+                    key="pay_tier_only_radio",
+                )
+                if sel_tier == opt_std:
+                    chosen_plan_meta = (f"Standarts — ikmēneša abonements ({billing_cfg['std_mo_eur']} €/mēn.)", float(billing_cfg["std_mo_val"]), billing_cfg["stripe_standard_url"], "STANDARD")
+                elif sel_tier == opt_prem:
+                    chosen_plan_meta = (f"Premium — ikmēneša abonements ({billing_cfg['prem_mo_eur']} €/mēn.)", float(billing_cfg["prem_mo_val"]), billing_cfg["stripe_premium_url"], "PREMIUM")
 
-                plan_lbls = [p[0] for p in plan_options]
-                chosen_p_idx = plan_lbls.index(st.radio("Norēķinu periods", options=plan_lbls, index=0, key="pay_period_radio"))
-                chosen_plan_label, plan_key_sel, tier_code_sel, tot_g, stripe_url_sel = plan_options[chosen_p_idx]
+            if chosen_plan_meta is None:
+                st.info("Izvēlieties plānu augstāk, lai redzētu cenas kopsavilkumu ar PVN 21% un pārietu uz karšu apmaksu caur Stripe.")
+            else:
+                plan_desc, tot_g, stripe_url_sel, tier_code_sel = chosen_plan_meta
                 tot_n, tot_v = split_vat_inclusive(tot_g)
 
                 st.markdown("---")
-                pay_method_lbl = st.radio(
-                    "Apmaksas veids",
-                    options=[
-                        "Apmaksāt uzreiz ar karti / banku (Stripe — tūlītēja piekļuve)",
-                        "Izrakstīt priekšapmaksas rēķinu (bankas pārskaitījums — piekļuve pēc apmaksas saņemšanas)",
-                    ],
-                    index=0,
-                    key="pay_method_radio",
-                )
-                use_invoice = pay_method_lbl.startswith("Izrakstīt")
-
-                st.write("")
-                if not use_invoice:
-                    if stripe_url_sel:
-                        chk_url = stripe_url_sel
-                        mail_s = ed_email.strip() or S.get("company_email", "")
-                        if mail_s and "prefilled_email" not in chk_url:
-                            chk_url += ("&" if "?" in chk_url else "?") + f"prefilled_email={urllib.parse.quote(mail_s)}"
-                        st.link_button(f"Apmaksāt {fmt_eur_dec(tot_g)} € ar karti / banku (Stripe) →", chk_url, type="primary", use_container_width=True)
-                    else:
-                        st.info(f"Šī plāna Stripe saite vēl tiek pievienota Secrets. Varat izvēlēties **priekšapmaksas rēķinu** vai sazināties: **{billing_cfg['support_email']}**.")
-
-                    st.markdown("---")
-                    if st.button("Esmu jau veicis apmaksu — aktivizēt profilu", use_container_width=True, key="notify_paid_card_btn"):
-                        b_info.update({"company_legal_name": ed_co.strip(), "reg_no": ed_reg.strip(), "vat_no": ed_vat.strip(), "address": ed_addr.strip(), "contact_name": ed_contact.strip(), "email": ed_email.strip()})
-                        tk_item = {
-                            "id": f"tk_{int(now_riga().timestamp() * 1000)}", "ts": now_riga().strftime("%d.%m.%Y. %H:%M"),
-                            "company": S.active_profile, "contact": ed_contact.strip(), "email": ed_email.strip(),
-                            "category": "Abonements un apmaksa",
-                            "subject": f"Stripe apmaksa ({tier_code_sel} · {fmt_eur_dec(tot_g)} €)",
-                            "message": f"Klients {ed_co.strip()} ({S.active_profile}) ziņo par veiktu apmaksu ({chosen_plan_label}).",
-                            "status": "Jauns",
-                        }
-                        ws_cfg.setdefault("support_tickets", []).insert(0, tk_item)
-                        save_workspace_cfg(profile, ws_cfg, force_persist=True)
-                        send_support_ticket_email(S.active_profile, ed_contact.strip(), ed_email.strip(), "Apmaksa", tk_item["subject"], tk_item["message"], billing_cfg)
-                        st.success("Paldies! Ziņa nosūtīta — tiklīdz apmaksa apstiprināsies, profils tiks atvērts.")
-                else:
-                    if st.button(f"Izrakstīt un nosūtīt priekšapmaksas rēķinu ({fmt_eur_dec(tot_g)} €) →", type="primary", use_container_width=True, key="gen_invoice_btn"):
-                        if not ed_co.strip() or not ed_reg.strip() or not ed_addr.strip() or "@" not in ed_email:
-                            st.error("Rēķinam aizpildiet uzņēmuma nosaukumu, Reģ. Nr., juridisko adresi un e-pastu 1. sadaļā.")
-                        else:
-                            b_info.update({"company_legal_name": ed_co.strip(), "reg_no": ed_reg.strip(), "vat_no": ed_vat.strip(), "address": ed_addr.strip(), "contact_name": ed_contact.strip(), "email": ed_email.strip()})
-                            update_company_onboarding_status(admin_store, S.active_profile, new_email=ed_email.strip(), new_contact=ed_contact.strip(), new_tier_code=tier_code_sel)
-                            inv_no = f"THR-{now_riga().strftime('%Y%m%d')}-{abs(hash(S.active_profile + str(int(now_riga().timestamp())))) % 9000 + 1000}"
-                            inv_pdf = build_invoice_pdf_bytes(inv_no, b_info, plan_key_sel, billing_cfg)
-                            b_info["pending_invoice"] = {"inv_no": inv_no, "issued_at": now_riga().strftime("%d.%m.%Y. %H:%M"), "plan_key": plan_key_sel, "plan_label": chosen_plan_label, "total_gross": tot_g, "email": ed_email.strip()}
-                            ws_cfg.setdefault("support_tickets", []).insert(0, {
-                                "id": f"tk_{int(now_riga().timestamp() * 1000)}", "ts": now_riga().strftime("%d.%m.%Y. %H:%M"),
-                                "company": S.active_profile, "contact": ed_contact.strip(), "email": ed_email.strip(),
-                                "category": "Priekšapmaksas rēķins", "subject": f"Izrakstīts rēķins Nr. {inv_no} ({fmt_eur_dec(tot_g)} €)",
-                                "message": f"Klients {ed_co.strip()} (Reģ. Nr. {ed_reg.strip()}) izrakstīja rēķinu Nr. {inv_no} — {chosen_plan_label}.",
-                                "status": "Jauns",
-                            })
-                            save_workspace_cfg(profile, ws_cfg, force_persist=True)
-                            inv_body = (
-                                f"Labdien, {ed_contact.strip() or 'klient'}!\n\n"
-                                f"Pielikumā nosūtām THRUVIA priekšapmaksas rēķinu Nr. {inv_no} par summu {fmt_eur_dec(tot_g)} € (t.sk. PVN 21%: {fmt_eur_dec(tot_v)} €).\n"
-                                f"Plāns: {chosen_plan_label}\n\n"
-                                f"Saņēmējs: {LEGAL_PROVIDER_DETAILS['company']}\nBanka: {billing_cfg['provider_bank']}\nIBAN: {billing_cfg['provider_iban']}\nMaksājuma mērķis: Rēķins Nr. {inv_no}\n\n"
-                                f"THRUVIA / {LEGAL_PROVIDER_DETAILS['company']}"
-                            )
-                            ok_im, im_msg = _send_email_generic([ed_email.strip(), billing_cfg["support_email"]], f"THRUVIA priekšapmaksas rēķins Nr. {inv_no}", inv_body, billing_cfg, pdf_attachment=(f"THRUVIA_Rekins_{inv_no}.pdf", inv_pdf) if inv_pdf else None)
-                            S["last_inv_pdf"], S["last_inv_msg"], S["last_inv_ok"] = inv_pdf, im_msg, ok_im
-                            st.rerun()
-
-                    pend_inv = b_info.get("pending_invoice")
-                    if pend_inv:
-                        st.markdown("---")
-                        if S.get("last_inv_msg"):
-                            (st.success if S.get("last_inv_ok") else st.info)(f"Rēķins Nr. **{pend_inv['inv_no']}** sagatavots. {S['last_inv_msg']}")
-                        else:
-                            st.info(f"Aktīvs rēķins Nr. **{pend_inv['inv_no']}** ({fmt_eur_dec(float(pend_inv.get('total_gross', 0)))} €). Piekļuve atvērsies pēc pārskaitījuma saņemšanas.")
-                        dl_b = S.get("last_inv_pdf") or build_invoice_pdf_bytes(pend_inv["inv_no"], b_info, pend_inv.get("plan_key", "std_monthly"), billing_cfg)
-                        if dl_b:
-                            st.download_button(f"Lejupielādēt rēķinu Nr. {pend_inv['inv_no']} (.pdf)", data=dl_b, file_name=f"THRUVIA_Rekins_{pend_inv['inv_no']}.pdf", mime="application/pdf", use_container_width=True, key="dl_pend_inv_btn")
-
-        with pay_r:
-            with st.container(border=True):
-                st.markdown("#### Kopsavilkums (PVN 21% iekļauts cenā)")
+                st.markdown("#### 3. Apmaksas kopsavilkums (PVN 21% iekļauts cenā)")
                 st.dataframe(
                     pd.DataFrame([
-                        {"Pozīcija": chosen_plan_label, "Bez PVN": f"{fmt_eur_dec(tot_n)} €", "PVN 21%": f"{fmt_eur_dec(tot_v)} €", "Kopā": f"{fmt_eur_dec(tot_g)} €"}
+                        {"Plāns": plan_desc, "Bez PVN": f"{fmt_eur_dec(tot_n)} €", "PVN 21%": f"{fmt_eur_dec(tot_v)} €", "Kopā apmaksai": f"{fmt_eur_dec(tot_g)} €"}
                     ]),
                     use_container_width=True, hide_index=True,
                 )
-                st.caption(f"Gala summa: **{fmt_eur_dec(tot_g)} €** (bez slēptām sākotnējām uzstādīšanas maksām). Abonements ir atceļams jebkurā brīdī.")
-            if st.button("← Augšupielādēt citu PZA failu", use_container_width=True, key="pay_reupload_pza"):
-                update_company_onboarding_status(admin_store, S.active_profile, new_onboard_status="SUBMIT_PZA", expert_req="0")
-                S.pop("auto_pza_state", None)
-                st.rerun()
+                st.caption(
+                    f"Apmaksa notiek ar karti caur **Stripe**. Uzreiz pēc veiksmīgas apmaksas jūsu profils tiks automātiski aktivizēts, "
+                    f"un katra mēneša rēķins būs pieejams sadaļā **Profils → Rēķini**."
+                )
 
-    # --- VARIANTS B: ZERO-HUMAN-TOUCH AUTOMĀTISKĀ PZA PĀRBAUDE + FAIL-SAFE + PRECIZĒJUMI / EKSPERTA REZERVE ---
+                if stripe_url_sel:
+                    chk_url = stripe_url_sel
+                    mail_s = ed_email.strip() or S.get("company_email", "")
+                    if mail_s and "prefilled_email" not in chk_url:
+                        chk_url += ("&" if "?" in chk_url else "?") + f"prefilled_email={urllib.parse.quote(mail_s)}"
+                    st.link_button(
+                        f"Apmaksāt {fmt_eur_dec(tot_g)} € ar karti (Stripe) →",
+                        chk_url,
+                        type="primary",
+                        use_container_width=True,
+                    )
+                else:
+                    st.warning(
+                        f"Izvēlētā plāna ({tier_code_sel}) Stripe apmaksas saite vēl nav iestatīta Secrets. "
+                        f"Jautājumiem sazinieties ar atbalstu: **{billing_cfg['support_email']}**."
+                    )
+
+        st.write("")
+        if st.button("← Augšupielādēt citu PZA failu", key="pay_reupload_pza"):
+            update_company_onboarding_status(admin_store, S.active_profile, new_onboard_status="SUBMIT_PZA", expert_req="0")
+            S.pop("auto_pza_state", None)
+            st.rerun()
+
+    # --- VARIANTS B: ZERO-HUMAN-TOUCH PZA PĀRBAUDE + KONTROLSKAITĻI + FINANŠU GADA SĀKUMS ---
     else:
         st.subheader("Pievienojiet sava uzņēmuma PZA automātiskajai pārbaudei")
         st.caption(
@@ -4540,23 +4492,20 @@ elif S.nav_page == "submit_pza":
         )
 
         if onboard_status == "REJECTED_PZA":
-            rej_r = sub_info.get("reject_reason") or "Lūdzu pārskatiet PZA prasības un augšupielādējiet koriģētu failu."
-            st.error(f"**TOC eksperta atbilde par iepriekšējo PZA:** {rej_r}")
+            st.error(f"**TOC eksperta atbilde par iepriekšējo PZA:** {sub_info.get('reject_reason') or 'Lūdzu pārskatiet PZA prasības un augšupielādējiet koriģētu failu.'}")
         elif onboard_status == "PENDING_WAIT":
-            st.info(
-                "Jūsu PZA fails pašlaik gaida TOC eksperta izskatīšanu. Tiklīdz eksperts apstiprinās struktūru, "
-                "saņemsiet e-pastu un atvērsies apmaksas solis. Ja vēlaties, varat jau tagad izmēģināt automātisko pārbaudi ar koriģētu failu zemāk."
-            )
+            st.info("Jūsu PZA fails gaida TOC eksperta izskatīšanu. Tiklīdz eksperts apstiprinās struktūru, saņemsiet e-pastu un atvērsies apmaksas solis.")
 
         with st.expander("PZA sagatavošanas instrukcija (S, TVC, Personāla sadalījums, OE) — izlasiet pirms augšupielādes", expanded=True):
             st.markdown(PZA_PREPARATION_GUIDE_MD)
 
         st.markdown("---")
         with st.container(border=True):
-            st.markdown("#### 1. Augšupielādējiet PZA un ievadiet kontrolskaitļus (Fail-Safe pārbaudei)")
-            st.caption("Aptuvenie kontrolskaitļi ļauj sistēmai pārliecināties, ka nav izlaista neviena sadaļa vai dubultskaitīta starpsumma.")
+            st.markdown("#### 1. Augšupielādējiet PZA un ievadiet kontroljautājumus (Fail-Safe)")
+            st.caption("Aptuvenie kontrolskaitļi ļauj sistēmai pārliecināties, ka nav izlaista neviena sadaļa vai dubultskaitīta starpsumma, bet finanšu gada sākums nosaka uzkrājošo rādītāju aprēķinu.")
 
             up_pza = st.file_uploader("PZA fails pa mēnešiem (Excel .xlsx / .xls vai .csv)", type=["xlsx", "xlsm", "xls", "csv"], key="auto_pza_uploader")
+
             fs_c1, fs_c2, fs_c3 = st.columns(3)
             with fs_c1:
                 exp_months_in = st.number_input("Mēnešu skaits PZA failā *", min_value=1, max_value=60, value=12, step=1, key="fs_exp_months")
@@ -4565,14 +4514,23 @@ elif S.nav_page == "submit_pza":
             with fs_c3:
                 exp_exp_in = eur_space_input("Aptuvenie kopējie izdevumi šajā periodā (€) *", default_val=0.0, key="fs_exp_exp", placeholder="piem., 1 050 000")
 
+            fy_q1, fy_q2, _ = st.columns([1.0, 1.4, 2.0])
+            fy_day_in = fy_q1.selectbox("Finanšu gada sākuma diena *", options=list(range(1, 32)), index=int(S.get("fy_start_day", 1)) - 1, key="fs_fy_day")
+            fy_mon_in = fy_q2.selectbox("Finanšu gada sākuma mēnesis *", options=list(MONTH_NAMES_LV.keys()), format_func=lambda m: MONTH_NAMES_LV[m], index=list(MONTH_NAMES_LV.keys()).index(int(S.get("fy_start_month", 1))), key="fs_fy_month")
+
             run_auto_check = st.button("Pārbaudīt PZA automātiski (bez cilvēka iesaistes) →", type="primary", use_container_width=True, key="btn_run_auto_pza")
 
             if run_auto_check:
                 if up_pza is None:
                     st.error("Lūdzu pievienojiet PZA failu.")
                 elif exp_rev_in <= 0 or exp_exp_in <= 0:
-                    st.error("Fail-Safe pārbaudei lūdzu norādiet aptuvenos kopējos ieņēmumus un aptuvenos kopējos izdevumus (lielākus par 0 €).")
+                    st.error("Fail-Safe pārbaudei lūdzu norādiet aptuvenos kopējos ieņēmumus un izdevumus (lielākus par 0 €).")
                 else:
+                    # Saglabājam finanšu gada sākumu uzreiz profilā
+                    S.fy_start_day, S.fy_start_month = int(fy_day_in), int(fy_mon_in)
+                    ws_cfg["fy_start"] = {"day": int(fy_day_in), "month": int(fy_mon_in)}
+                    save_workspace_cfg(profile, ws_cfg, force_persist=True)
+
                     raw_b = up_pza.getvalue()
                     with st.spinner("Sistēma nolasa PZA struktūru, atdala starpsummas, klasificē kontus un veic Fail-Safe salīdzinājumu..."):
                         try:
@@ -4583,18 +4541,14 @@ elif S.nav_page == "submit_pza":
                             stc_a = request_structure(get_client(), MODEL, sheet_a, grids_a[sheet_a], formula_rows=f_rows_sh)
                             ex_a = extract_lines(grids_a[sheet_a], stc_a)
                             an_a = analyze(ex_a, stc_a, formula_rows=f_rows_sh)
-                            learned_r = collect_global_admin_learning_rules(admin_store, max_rules=60)
-                            cls_items = smart_classify_accounts(get_client(), MODEL, an_a.leaves, learning_rules=learned_r)
+                            cls_items = smart_classify_accounts(get_client(), MODEL, an_a.leaves, learning_rules=collect_global_admin_learning_rules(admin_store, 60))
                             profile.log_api_usage(2800, 0.02)
 
-                            by_id_a = {it["id"]: it for it in cls_items}
-                            disp_a = build_display_labels(an_a.leaves)
-                            rows_a, map_a = [], {}
-                            ambig_cnt = 0
+                            by_id_a, disp_a = {it["id"]: it for it in cls_items}, build_display_labels(an_a.leaves)
+                            rows_a, map_a, ambig_cnt = [], {}, 0
                             for lf in an_a.leaves:
                                 it = by_id_a.get(lf.id, {"group": "OE_OTHER", "is_income": False, "question": ""})
-                                gk = normalize_group_key(it.get("group", "OE_OTHER"))
-                                q_str = str(it.get("question") or "").strip()
+                                gk, q_str = normalize_group_key(it.get("group", "OE_OTHER")), str(it.get("question") or "").strip()
                                 if q_str:
                                     ambig_cnt += 1
                                 rows_a.append({"id": lf.id, "Konts": lf.label, "Displeja_konts": disp_a.get(lf.id, lf.label), "Sadaļa": getattr(lf, "path", ""), "Grupa": gk, "Ieņēmums": gk.startswith("S_"), "Jautājums": q_str})
@@ -4603,8 +4557,7 @@ elif S.nav_page == "submit_pza":
                             cls_df_a = sort_cls_df(pd.DataFrame(rows_a))
                             fs_res = evaluate_failsafe(an_a, map_a, int(exp_months_in), float(exp_rev_in), float(exp_exp_in), ambiguous_count=ambig_cnt)
                             S["auto_pza_state"] = {
-                                "filename": up_pza.name, "bytes": raw_b, "stc": stc_a, "an": an_a,
-                                "cls_df": cls_df_a, "fs": fs_res,
+                                "filename": up_pza.name, "bytes": raw_b, "stc": stc_a, "an": an_a, "cls_df": cls_df_a, "fs": fs_res,
                                 "exp_months": int(exp_months_in), "exp_rev": float(exp_rev_in), "exp_exp": float(exp_exp_in),
                             }
                         except Exception as e:
@@ -4615,11 +4568,9 @@ elif S.nav_page == "submit_pza":
                             }
                     st.rerun()
 
-        # --- APSTRĀDĀJAM AUTOMĀTISKĀS PĀRBAUDES REZULTĀTU (GREEN / YELLOW / RED) ---
         ap_state = S.get("auto_pza_state")
         if ap_state:
-            fs = ap_state["fs"]
-            fs_status = fs["status"]
+            fs, fs_status = ap_state["fs"], ap_state["fs"]["status"]
 
             def _commit_autosetup_and_go_pay(an_ok, stc_ok, cls_df_ok, fname_ok, fs_ok):
                 mapping_ok = {r["id"]: {"group": normalize_group_key(r["Grupa"]), "is_income": bool(str(r["Grupa"]).startswith("S_"))} for _, r in cls_df_ok.iterrows()}
@@ -4659,14 +4610,12 @@ elif S.nav_page == "submit_pza":
                     amb_y = cls_y[cls_y["Jautājums"].astype(str).str.strip() != ""]
                     clar_y: dict[str, tuple[str, bool]] = {}
                     for _, r_y in amb_y.iterrows():
-                        rid_y = r_y["id"]
-                        ag_g = normalize_group_key(r_y["Grupa"])
+                        rid_y, ag_g = r_y["id"], normalize_group_key(r_y["Grupa"])
                         ag_mc, ag_sub = get_main_code(ag_g), SUBGROUP_LABELS.get(ag_g, ag_g)
                         st.markdown(f"**{r_y['Displeja_konts']}** — *{r_y['Jautājums']}*")
                         yc1, yc2 = st.columns([1.2, 1.8])
                         m_map = {"OE": MAIN_GROUP_OPTIONS[2], "TVC": MAIN_GROUP_OPTIONS[1], "S": MAIN_GROUP_OPTIONS[0], "EXCL": MAIN_GROUP_OPTIONS[3]}
-                        rev_m = {v: k for k, v in m_map.items()}
-                        m_lst = list(m_map.values())
+                        rev_m, m_lst = {v: k for k, v in m_map.items()}, list(m_map.values())
                         sel_mc_y = rev_m[yc1.selectbox("Lielā grupa", options=m_lst, index=m_lst.index(m_map.get(ag_mc, MAIN_GROUP_OPTIONS[2])), key=f"fs_ym_{rid_y}")]
                         sub_opts_y = get_subgroups_for_main_code(sel_mc_y, include_demo=False)
                         sel_sub_y = yc2.selectbox("Apakšgrupa", options=sub_opts_y, index=sub_opts_y.index(ag_sub) if ag_sub in sub_opts_y else 0, key=f"fs_ys_{rid_y}")
@@ -4685,7 +4634,6 @@ elif S.nav_page == "submit_pza":
                             st.rerun()
 
             else:
-                # RED: Fail-Safe nostrādāja -> piedāvājam pārskatīt prasības un mēģināt vēlreiz VAI iesniegt TOC ekspertam!
                 with st.container(border=True):
                     st.error("Jūsu PZA netika korekti atpazīts — lūdzu pārlasiet PZA sagatavošanas prasības augstāk un mēģiniet vēlreiz.")
                     for r_txt in fs.get("reasons", []):
@@ -4698,37 +4646,35 @@ elif S.nav_page == "submit_pza":
                     st.markdown("**Ja fails ir nestandarta formātā un neizdodas to pielāgot:**")
                     st.caption(
                         f"Varat iesniegt šo PZA izskatīšanai **TOC ekspertam** (šajā gadījumā failu apskatīs THRUVIA speciālists). "
-                        f"Pēc eksperta apstiprināšanas tiks atvērts **Premium 3 mēnešu plāns ({billing_cfg['prem_3m_tot_eur']} € ar PVN)** bez atsevišķas uzstādīšanas maksas."
+                        f"Pēc eksperta apstiprināšanas tiks atvērts **Premium 3 mēnešu plāns ({billing_cfg['prem_3m_tot_eur']} € ar PVN)**."
                     )
                     exp_note_in = st.text_input("Īsa piezīme TOC ekspertam (neobligāti)", placeholder="piem., Grāmatvedības sistēma Horizon, 2. darblapa...", key="red_exp_note")
                     rc_b1, rc_b2 = st.columns(2)
-                    with rc_b1:
-                        if st.button("Mēģināt vēlreiz ar citu failu", use_container_width=True, key="red_retry_btn"):
-                            S.pop("auto_pza_state", None)
-                            st.rerun()
-                    with rc_b2:
-                        if st.button("Iesniegt PZA izskatīšanai TOC ekspertam →", type="primary", use_container_width=True, key="red_send_expert_btn"):
-                            ok_ex, msg_ex = submit_pza_for_admin_review(
-                                profile, ap_state["filename"], ap_state["bytes"], mode="EXPERT_FALLBACK",
-                                user_note=f"Kontrolskaitļi: {ap_state['exp_months']}m, S={fmt_num(ap_state['exp_rev'])}€, Izd={fmt_num(ap_state['exp_exp'])}€. {exp_note_in}",
+                    if rc_b1.button("Mēģināt vēlreiz ar citu failu", use_container_width=True, key="red_retry_btn"):
+                        S.pop("auto_pza_state", None)
+                        st.rerun()
+                    if rc_b2.button("Iesniegt PZA izskatīšanai TOC ekspertam →", type="primary", use_container_width=True, key="red_send_expert_btn"):
+                        ok_ex, msg_ex = submit_pza_for_admin_review(
+                            profile, ap_state["filename"], ap_state["bytes"], mode="EXPERT_FALLBACK",
+                            user_note=f"Kontrolskaitļi: {ap_state['exp_months']}m, S={fmt_num(ap_state['exp_rev'])}€, Izd={fmt_num(ap_state['exp_exp'])}€. {exp_note_in}",
+                        )
+                        if ok_ex:
+                            update_company_onboarding_status(admin_store, S.active_profile, new_onboard_status="PENDING_WAIT", expert_req="1", reject_reason="", mark_pza_submitted=True)
+                            send_support_ticket_email(
+                                S.active_profile, S.get("company_contact", ""), S.get("company_email", ""),
+                                "TOC eksperta PZA pieprasījums", f"Klients {S.active_profile} iesniedza PZA eksperta pārbaudei",
+                                f"Fails: {ap_state['filename']}\nKontrolskaitļi: {ap_state['exp_months']}m, S={fmt_num(ap_state['exp_rev'])}€, Izdevumi={fmt_num(ap_state['exp_exp'])}€.\nPiezīme: {exp_note_in}",
+                                billing_cfg,
                             )
-                            if ok_ex:
-                                update_company_onboarding_status(admin_store, S.active_profile, new_onboard_status="PENDING_WAIT", expert_req="1", reject_reason="", mark_pza_submitted=True)
-                                send_support_ticket_email(
-                                    S.active_profile, S.get("company_contact", ""), S.get("company_email", ""),
-                                    "TOC eksperta PZA pieprasījums", f"Klients {S.active_profile} iesniedza PZA eksperta pārbaudei",
-                                    f"Fails: {ap_state['filename']}\nKontrolskaitļi: {ap_state['exp_months']}m, S={fmt_num(ap_state['exp_rev'])}€, Izdevumi={fmt_num(ap_state['exp_exp'])}€.\nPiezīme: {exp_note_in}",
-                                    billing_cfg,
-                                )
-                                S.pop("auto_pza_state", None)
-                                st.success("PZA nosūtīts TOC ekspertam! Saņemsiet ziņu, tiklīdz eksperts pabeigs pārbaudi.")
-                                st.rerun()
-                            else:
-                                st.error(msg_ex)
+                            S.pop("auto_pza_state", None)
+                            st.success("PZA nosūtīts TOC ekspertam!")
+                            st.rerun()
+                        else:
+                            st.error(msg_ex)
 
 
 # ==============================================================================
-# POSMS 1: PĀRSKATS (OVERVIEW) — PDF DALĪŠANA >12 MĒN., STANDARTS VS PREMIUM, TUMŠAIS APMĀCĪBAS RĀMIS
+# POSMS 1: PĀRSKATS (OVERVIEW) — PDF AR IESLĒGTAJIEM MODUĻIEM, BEZ VENTIĻU KRĀSU TEKSTA
 # ==============================================================================
 elif S.nav_page == "overview":
     if "result" not in S or S.result is None:
@@ -4777,7 +4723,12 @@ elif S.nav_page == "overview":
 
     if tut_active_focus == "assistant":
         with tutorial_spotlight_box("assistant", dim_when_inactive=False):
-            st.info("Augšējā joslā atrodas dzintara poga **Asistents (Premium)** un **Profils** (Klientu atbalsts / sūdzības, Izmaiņu vēsture, Uzstādījumi un abas apmācības).")
+            st.info("Augšējā joslā atrodas dzintara poga **Asistents (Premium)** un **Profils** (Rēķini, Klientu atbalsts / sūdzības, Izmaiņu vēsture, Uzstādījumi un abas apmācības).")
+
+    # Aktīvie moduļu slāņi (izmanto gan Pārskats, gan PDF eksports)
+    pdf_show_v = bool(active_modules.get("valves") and is_premium_user and overview_layers.get("valves", True))
+    pdf_show_inv = bool(active_modules.get("investments") and is_premium_user and overview_layers.get("investments", True))
+    pdf_show_wh = bool(active_modules.get("warehouse") and overview_layers.get("warehouse", True))
 
     with tutorial_spotlight_box("period"):
         bar_c1, bar_c2, bar_c3, bar_c4, _ = st.columns([1.45, 1.2, 1.4, 1.15, 0.8], vertical_alignment="bottom")
@@ -4814,19 +4765,26 @@ elif S.nav_page == "overview":
                             st.toast("Atskaite atjaunināta.")
                             st.rerun()
 
-        # --- JAUNAIS PDF EKSPORTS: LĪDZ 12 MĒNEŠIEM VIENĀ FAILĀ; JA >12 MĒNEŠI -> OBLIGĀTA SADALĪŠANA 2+ PDF FAILOS ---
+        # --- PDF EKSPORTS (IEKĻAUJ IESLĒGTOS MODUĻUS: VENTIĻUS KRĀSĀS + INVESTĪCIJAS + NOLIKTAVU) ---
         with bar_c4:
             with st.popover("Lejupielādēt PDF", use_container_width=True):
                 safe_fn_co = re.sub(r"[^A-Za-z0-9_\-]+", "_", str(S.active_profile)).strip("_") or "Klients"
                 n_sel_m = len(fin_selected_months)
                 st.markdown(f"**PDF pārskats ({S.active_profile})**")
+                acc_snap_pdf = S.get("loaded_account_details") or []
 
                 if n_sel_m <= 12:
-                    st.caption(f"Periods: **{period_span_str}** (katra tabula atsevišķā A4 lapā).")
+                    st.caption(f"Periods: **{period_span_str}** (iekļauj pārskatā ieslēgtos moduļus).")
+                    inv_sp_1, wh_sp_1 = build_inv_and_wh_pdf_specs(
+                        res, fin_selected_months, list(view_res.amounts.columns), all_months,
+                        acc_snap_pdf, ws_cfg, pdf_show_inv, pdf_show_wh,
+                    )
                     pdf_bytes, _ = build_professional_pdf_bytes(
                         view_res=view_res, company_name=S.active_profile, report_name=active_rep_label,
                         period_span=period_span_str, fy_start_month=S.get("fy_start_month", 1),
                         commentary_text=str(S.get("commentary") or ""),
+                        valves_cfg=ws_cfg.get("valves", {}), show_valves_overlay=pdf_show_v,
+                        valves_period_months=fin_selected_months, inv_pdf_spec=inv_sp_1, wh_pdf_spec=wh_sp_1,
                     )
                     if pdf_bytes:
                         st.download_button(
@@ -4841,25 +4799,15 @@ elif S.nav_page == "overview":
                             file_name=f"THRUVIA_{safe_fn_co}.html", mime="text/html", type="primary", use_container_width=True,
                         )
                 else:
-                    st.warning(
-                        f"Izvēlēti **{n_sel_m} mēneši**. Lai visi skaitļi un nosaukumi A4 lapā būtu skaidri salasāmi, "
-                        "vienā PDF failā var būt ne vairāk kā **12 mēneši**. Izvēlieties sadalījumu:"
-                    )
-                    # Lietotājs izvēlas, kā sadalīt mēnešus PDF failos
-                    split_chunks: list[list[str]] = []
+                    st.warning(f"Izvēlēti **{n_sel_m} mēneši**. Vienā PDF failā iekļaujam līdz **12 mēnešiem** skaidrai lasāmībai:")
                     if n_sel_m <= 24:
-                        min_split = max(1, n_sel_m - 12)
-                        max_split = min(12, n_sel_m - 1)
-                        # Noklusējuma sadalījums: pēc gada robežas (ja tāda ietilpst) vai pa vidu
+                        min_split, max_split = max(1, n_sel_m - 12), min(12, n_sel_m - 1)
                         def_split = min(12, max(min_split, n_sel_m // 2))
                         for idx_m_s in range(min_split, max_split + 1):
                             if parse_period_month_year(fin_selected_months[idx_m_s])[0] == 1:
                                 def_split = idx_m_s
                                 break
-                        split_at = st.slider(
-                            "Cik mēnešus iekļaut 1. PDF failā? (pārējie ies 2. PDF failā)",
-                            min_value=min_split, max_value=max_split, value=def_split, key="pdf_split_slider",
-                        )
+                        split_at = st.slider("Mēnešu skaits 1. PDF failā (pārējie ies 2. PDF failā)", min_value=min_split, max_value=max_split, value=def_split, key="pdf_split_slider")
                         split_chunks = [fin_selected_months[:split_at], fin_selected_months[split_at:]]
                     else:
                         split_chunks = [fin_selected_months[i : i + 12] for i in range(0, n_sel_m, 12)]
@@ -4868,20 +4816,23 @@ elif S.nav_page == "overview":
                     for ch_i, ch_m in enumerate(split_chunks, start=1):
                         ch_span = fmt_period_span(ch_m)
                         ch_res = filter_result_by_months(res, ch_m, all_months)
+                        inv_sp_c, wh_sp_c = build_inv_and_wh_pdf_specs(
+                            res, ch_m, list(ch_res.amounts.columns), all_months,
+                            acc_snap_pdf, ws_cfg, pdf_show_inv, pdf_show_wh,
+                        )
                         ch_bytes, _ = build_professional_pdf_bytes(
-                            view_res=ch_res, company_name=S.active_profile,
-                            report_name=f"{active_rep_label} ({ch_i}. daļa)",
+                            view_res=ch_res, company_name=S.active_profile, report_name=f"{active_rep_label} ({ch_i}. daļa)",
                             period_span=ch_span, fy_start_month=S.get("fy_start_month", 1),
                             commentary_text=(str(S.get("commentary") or "") if ch_i == len(split_chunks) else ""),
+                            valves_cfg=ws_cfg.get("valves", {}), show_valves_overlay=pdf_show_v,
+                            valves_period_months=ch_m, inv_pdf_spec=inv_sp_c, wh_pdf_spec=wh_sp_c,
                         )
                         if ch_bytes:
-                            fn_ch = f"THRUVIA_{safe_fn_co}_dala{ch_i}_{ch_m[0]}_{ch_m[-1]}.pdf"
-                            generated_pdfs.append((fn_ch, ch_bytes, ch_span))
+                            generated_pdfs.append((f"THRUVIA_{safe_fn_co}_dala{ch_i}_{ch_m[0]}_{ch_m[-1]}.pdf", ch_bytes, ch_span))
 
                     for idx_g, (fn_g, b_g, sp_g) in enumerate(generated_pdfs, start=1):
                         st.download_button(
-                            f"Lejupielādēt {idx_g}. PDF ({sp_g})",
-                            data=b_g, file_name=fn_g, mime="application/pdf",
+                            f"Lejupielādēt {idx_g}. PDF ({sp_g})", data=b_g, file_name=fn_g, mime="application/pdf",
                             type=("primary" if idx_g == 1 else "secondary"), use_container_width=True, key=f"dl_pdf_part_{idx_g}",
                         )
                     if len(generated_pdfs) >= 2:
@@ -4965,7 +4916,7 @@ elif S.nav_page == "overview":
         show_v_in_tbl, show_inv_below, show_wh_below = False, False, False
 
         if any_mod_on:
-            layer_cols = st.columns([1.25, 1.4, 1.4, 2.2], vertical_alignment="center")
+            layer_cols = st.columns([1.25, 1.45, 1.45, 2.1], vertical_alignment="center")
             layer_changed, col_cursor = False, 0
             if active_modules.get("valves") and is_premium_user:
                 old_lv = bool(overview_layers.get("valves", True))
@@ -4988,8 +4939,6 @@ elif S.nav_page == "overview":
                     overview_layers["warehouse"], layer_changed = new_lw, True
                 show_wh_below = new_lw
                 col_cursor += 1
-            if show_v_in_tbl:
-                layer_cols[-1].caption("Ventiļi: tumši zaļš = normā, sarkans = pārsniegts.")
             if layer_changed:
                 save_workspace_cfg(profile, ws_cfg)
                 st.rerun()
@@ -5009,61 +4958,32 @@ elif S.nav_page == "overview":
                 unsafe_allow_html=True,
             )
 
-        if show_inv_below and not is_year_comparison_mode:
-            pza_inv_s, _ = compute_pza_investments_by_month(S.get("loaded_account_details") or [], fin_selected_months)
-            man_inv_s, man_gen_tot = pd.Series(0.0, index=fin_selected_months, dtype=float), 0.0
-            for mi in ws_cfg.get("investments", {}).get("manual", []):
-                m_m, amt_v = str(mi.get("month") or ""), float(mi.get("amount", 0.0) or 0.0)
-                if not m_m:
-                    man_gen_tot += amt_v
-                elif m_m in man_inv_s.index:
-                    man_inv_s[m_m] += amt_v
-            tot_inv_s = pza_inv_s + man_inv_s
-            all_inv_tot = float(pza_inv_s.sum()) + float(man_inv_s.sum()) + man_gen_tot
-            inv_vals_tot = {}
-            for p_col in table_periods_now:
-                p_up = str(p_col).upper()
-                if p_col in tot_inv_s.index:
-                    inv_vals_tot[p_col] = fmt_num(tot_inv_s[p_col]) if tot_inv_s[p_col] > 0 else "0"
-                elif ("KOPĀ" in p_up or "YTD" in p_up or "TOTAL" in p_up) and "AVG" not in p_up:
-                    inv_vals_tot[p_col] = fmt_num(all_inv_tot)
-                elif "AVG" in p_up:
-                    inv_vals_tot[p_col] = fmt_num(all_inv_tot / max(len(fin_selected_months), 1))
+        inv_spec_ov, wh_spec_ov = build_inv_and_wh_pdf_specs(
+            res, fin_selected_months, table_periods_now, all_months,
+            S.get("loaded_account_details") or [], ws_cfg,
+            bool(show_inv_below and not is_year_comparison_mode),
+            bool(show_wh_below and not is_year_comparison_mode),
+        )
+        if inv_spec_ov:
             with tutorial_spotlight_box("__extra_inv__", dim_when_inactive=True):
                 st.markdown(
                     render_aligned_extra_module_table_html(
-                        title=f"Investīcijas — TOC I (ārpus OE · Periods: {period_span_str} · Kopā: {fmt_num(all_inv_tot)} €)",
-                        header_lbl="Investīcijas (I)", periods=table_periods_now,
-                        rows_spec=[{"label": "Investīcijas (I — ārpus OE)", "values": inv_vals_tot, "bg": "#DBEAFE", "bold": True}],
+                        title=inv_spec_ov["title"], header_lbl="Investīcijas (I)", periods=table_periods_now,
+                        rows_spec=[{"label": inv_spec_ov["row_label"], "values": inv_spec_ov["values"], "bg": "#DBEAFE", "bold": True}],
                         freeze_sides=use_freeze_sides, sync_scroll=True,
                     ),
                     unsafe_allow_html=True,
                 )
-
-        if show_wh_below and not is_year_comparison_mode:
-            wh_sum_ov = compute_warehouse_summary(res.amounts, fin_selected_months, ws_cfg.get("warehouse", {}), all_report_months=all_months)
-            wh_mode_ov = wh_sum_ov.get("mode", "auto_s_tvc_avg")
-            if wh_mode_ov == "auto_s_tvc_avg" or wh_sum_ov["active_cats"]:
-                tot_vals_wh = {}
-                for p_col in table_periods_now:
-                    p_up = str(p_col).upper()
-                    if p_col in wh_sum_ov["totals"].index:
-                        tot_vals_wh[p_col] = fmt_num(float(wh_sum_ov["totals"][p_col]))
-                    elif ("KOPĀ" in p_up or "YTD" in p_up or "TOTAL" in p_up) and "AVG" not in p_up:
-                        tot_vals_wh[p_col] = fmt_num(float(wh_sum_ov["last_val"]))
-                    elif "AVG" in p_up:
-                        tot_vals_wh[p_col] = fmt_num(float(wh_sum_ov["avg_nonzero"] if (wh_mode_ov != "auto_s_tvc_avg" and wh_sum_ov["avg_nonzero"] > 0) else wh_sum_ov["avg_val"]))
-                row_lbl_wh = "Noliktava — izlīdzinošais (S − TVC)" if wh_mode_ov == "auto_s_tvc_avg" else ("Noliktavas atlikums (ERP dati)" if wh_mode_ov == "erp_excel" else "Noliktavas atlikums kopā (TVC vērtībā)")
-                with tutorial_spotlight_box("__extra_wh__", dim_when_inactive=True):
-                    st.markdown(
-                        render_aligned_extra_module_table_html(
-                            title=f"Noliktava — TOC I ({period_span_str} · pēdējais: {fmt_num(wh_sum_ov['last_val'])} €)",
-                            header_lbl="Noliktava (I)", periods=table_periods_now,
-                            rows_spec=[{"label": row_lbl_wh, "values": tot_vals_wh, "bg": "#FEF3C7", "bold": True}],
-                            freeze_sides=use_freeze_sides, sync_scroll=True,
-                        ),
-                        unsafe_allow_html=True,
-                    )
+        if wh_spec_ov:
+            with tutorial_spotlight_box("__extra_wh__", dim_when_inactive=True):
+                st.markdown(
+                    render_aligned_extra_module_table_html(
+                        title=wh_spec_ov["title"], header_lbl="Noliktava (I)", periods=table_periods_now,
+                        rows_spec=[{"label": wh_spec_ov["row_label"], "values": wh_spec_ov["values"], "bg": "#FEF3C7", "bold": True}],
+                        freeze_sides=use_freeze_sides, sync_scroll=True,
+                    ),
+                    unsafe_allow_html=True,
+                )
 
         with tutorial_spotlight_box("kpi"):
             st.markdown(
@@ -5168,7 +5088,22 @@ elif S.nav_page == "overview":
             for vr in v_sum["rows"]:
                 st_txt = vr["Statuss"]
                 rbg, tc = ("#FEF2F2", "#DC2626") if st_txt == "Pārsniegts" else (("#FFFBEB", "#B45309") if st_txt == "Tuvojas limitam" else (("#F0FDF4", "#15803D") if st_txt == "Normā" else ("#F8FAFC", "#475569")))
-                v_html.append(f'<tr style="background:#FFF;"><td class="lbl-main" style="background:#F8FAFC;font-weight:600;">{vr["OE pozīcija"]}</td><td class="kpi-col" style="background:#F8FAFC;">{fmt_num(vr["Ventilis / mēn. (€)"]) if vr["has_limit"] else "—"}</td><td class="kpi-col" style="background:#F8FAFC;font-weight:700;color:{tc} !important;">{fmt_num(vr["Fakts AVG / mēn. (€)"])}</td><td class="kpi-col">{fmt_num(vr["Limits (€)"]) if vr["has_limit"] else "—"}</td><td class="kpi-col" style="font-weight:700;color:{tc} !important;">{fmt_num(vr["Fakts (€)"])}</td><td class="kpi-col" style="background:{rbg};font-weight:700;color:{tc} !important;">{f"{vr[chr(65)+chr(116)+chr(108)+chr(105)+chr(107)+chr(117)+chr(109)+chr(115)+chr(32)+chr(47)+chr(32)+chr(80)+chr(257)+chr(114)+chr(116)+chr(275)+chr(114)+chr(105)+chr(326)+chr(353)+chr(32)+chr(40)+chr(8364)+chr(41)]:+,.0f}".replace(",", " ") if vr["has_limit"] else "—"}</td><td class="kpi-col" style="background:{rbg};color:{tc} !important;">{f"{(vr[chr(73)+chr(122)+chr(112)+chr(105)+chr(108)+chr(100)+chr(101)+chr(32)+chr(40)+chr(37)+chr(41)] - 100.0):+.0f}%" if vr["has_limit"] else "—"}</td><td class="kpi-col" style="background:{rbg};text-align:center;font-weight:700;color:{tc} !important;">{st_txt}</td></tr>')
+                rem_v = vr["Atlikums / Pārtēriņš (€)"]
+                pct_v = vr["Izpilde (%)"]
+                rem_s = f"{rem_v:+,.0f}".replace(",", " ") if vr["has_limit"] else "—"
+                pct_s = f"{(pct_v - 100.0):+.0f}%" if vr["has_limit"] else "—"
+                v_html.append(
+                    f'<tr style="background:#FFF;">'
+                    f'<td class="lbl-main" style="background:#F8FAFC;font-weight:600;">{vr["OE pozīcija"]}</td>'
+                    f'<td class="kpi-col" style="background:#F8FAFC;">{fmt_num(vr["Ventilis / mēn. (€)"]) if vr["has_limit"] else "—"}</td>'
+                    f'<td class="kpi-col" style="background:#F8FAFC;font-weight:700;color:{tc} !important;">{fmt_num(vr["Fakts AVG / mēn. (€)"])}</td>'
+                    f'<td class="kpi-col">{fmt_num(vr["Limits (€)"]) if vr["has_limit"] else "—"}</td>'
+                    f'<td class="kpi-col" style="font-weight:700;color:{tc} !important;">{fmt_num(vr["Fakts (€)"])}</td>'
+                    f'<td class="kpi-col" style="background:{rbg};font-weight:700;color:{tc} !important;">{rem_s}</td>'
+                    f'<td class="kpi-col" style="background:{rbg};color:{tc} !important;">{pct_s}</td>'
+                    f'<td class="kpi-col" style="background:{rbg};text-align:center;font-weight:700;color:{tc} !important;">{st_txt}</td>'
+                    f'</tr>'
+                )
             v_html.append("</tbody></table></div>")
             st.markdown("".join(v_html), unsafe_allow_html=True)
 
@@ -5285,8 +5220,7 @@ elif S.nav_page == "overview":
 
         if is_premium_user:
             mode_map = {"auto_s_tvc_avg": "Automātiskais (S − TVC + izlīdzinošais no perioda sākuma)", "manual": "Manuāla ievade pa kategorijām", "erp_excel": "ERP Excel / CSV fails"}
-            rev_m = {v: k for k, v in mode_map.items()}
-            m_lbls = list(mode_map.values())
+            rev_m, m_lbls = {v: k for k, v in mode_map.items()}, list(mode_map.values())
             new_wh_mode = rev_m[st.radio("Noliktavas datu avots", options=m_lbls, index=m_lbls.index(mode_map.get(cur_wh_mode, m_lbls[0])), horizontal=True, key="wh_mode_selector_radio")]
             if new_wh_mode != cur_wh_mode:
                 wh_cfg["mode"] = new_wh_mode
@@ -5617,7 +5551,6 @@ elif S.nav_page == "simulation":
             unsafe_allow_html=True,
         )
 
-        # --- SIMULĀCIJAS PDF EKSPORTS + SAGLABĀŠANA ARHĪVĀ ---
         st.markdown("---")
         sim_pdf_bytes = build_simulation_pdf_bytes(
             summary_amounts=summary_amounts, sim_main_df=sim_main_df, sim_kpi_df=sim_kpi_df, sim_row_kinds=sim_row_kinds,
@@ -5632,15 +5565,13 @@ elif S.nav_page == "simulation":
         else:
             sv_c1, sv_c2, sv_c3 = st.columns([1.8, 1.1, 1.1], vertical_alignment="bottom")
             sim_save_name = sv_c1.text_input("Simulācijas nosaukums", value=f"Simulācija ({now_riga().strftime('%d.%m.%Y %H:%M')})")
-            with sv_c2:
-                if st.button("Saglabāt simulāciju arhīvā", type="primary", use_container_width=True):
-                    sim_payload = json.dumps({"pct_changes": pct_changes, "eur_changes": eur_changes, "situation_description": str(S.get("sim_situation_text") or "").strip(), "selected_months": selected_months, "new_product": {"enabled": np_enable, "name": S.get("np_name", ""), "s_eur": np_s_val, "tvc_mat_eur": np_mat_val, "tvc_deliv_eur": np_deliv_val}}, ensure_ascii=False)
-                    if profile.save_report(report_name=sim_save_name.strip() or "Simulācija", file_name="SIM::SCENARIO", res_obj=res, commentary=sim_payload)[0]:
-                        st.toast("Simulācija saglabāta arhīvā.")
-                        st.rerun()
-            with sv_c3:
-                if sim_pdf_bytes:
-                    st.download_button("Lejupielādēt simulāciju (PDF)", data=sim_pdf_bytes, file_name=f"THRUVIA_Simulacija_{safe_sim_co}_{date.today().isoformat()}.pdf", mime="application/pdf", use_container_width=True, key="dl_sim_pdf_btn")
+            if sv_c2.button("Saglabāt simulāciju arhīvā", type="primary", use_container_width=True):
+                sim_payload = json.dumps({"pct_changes": pct_changes, "eur_changes": eur_changes, "situation_description": str(S.get("sim_situation_text") or "").strip(), "selected_months": selected_months, "new_product": {"enabled": np_enable, "name": S.get("np_name", ""), "s_eur": np_s_val, "tvc_mat_eur": np_mat_val, "tvc_deliv_eur": np_deliv_val}}, ensure_ascii=False)
+                if profile.save_report(report_name=sim_save_name.strip() or "Simulācija", file_name="SIM::SCENARIO", res_obj=res, commentary=sim_payload)[0]:
+                    st.toast("Simulācija saglabāta arhīvā.")
+                    st.rerun()
+            if sim_pdf_bytes:
+                sv_c3.download_button("Lejupielādēt simulāciju (PDF)", data=sim_pdf_bytes, file_name=f"THRUVIA_Simulacija_{safe_sim_co}_{date.today().isoformat()}.pdf", mime="application/pdf", use_container_width=True, key="dl_sim_pdf_btn")
 
 
 # ==============================================================================
@@ -5809,10 +5740,14 @@ elif S.nav_page == "archive":
 
 
 # ==============================================================================
-# POSMS 5: + JAUNS PZA (AKTĪVIEM KLIENTIEM & ADMIN EKSPERTA PĀRBAUDEI — AR EXCEL FORMULU FILTRU)
+# POSMS 5: + JAUNS PZA (AR ATVERAMU PZA STRUKTŪRAS INSTRUKCIJU AUGŠĀ)
 # ==============================================================================
 elif S.nav_page == "ingest":
     st.subheader("Jauna PZA faila ielasīšana vai jaunu mēnešu pievienošana")
+
+    with st.expander("PZA faila struktūras instrukcija (S, TVC, Personāla sadalījums, OE)", expanded=False):
+        st.markdown(PZA_PREPARATION_GUIDE_MD)
+
     uploads_this_month = count_pza_uploads_this_month(ws_cfg)
     if not S.get("is_admin", False):
         lc1, lc2 = st.columns([2.6, 1.2], vertical_alignment="center")
@@ -5970,20 +5905,65 @@ elif S.nav_page == "ingest":
 
 
 # ==============================================================================
-# POSMS 6–9: PAR THRUVIA, UZSTĀDĪJUMI, IZMAIŅU VĒSTURE (PREMIUM), KLIENTU ATBALSTS
+# POSMS 6: PAR THRUVIA
 # ==============================================================================
 elif S.nav_page == "about":
     render_about_and_help_page(is_public_view=False)
 
+
+# ==============================================================================
+# POSMS 7: UZSTĀDĪJUMI UN ABONEMENTS (LOĢISKI SAKĀRTOTS: PAŠREIZĒJAIS PLĀNS + REDIĢĒT; ATSEVIŠĶS FINANŠU GADS UN PAROLE)
+# ==============================================================================
 elif S.nav_page == "settings":
     st.subheader(f"Uzstādījumi un Abonements ({S.active_profile})")
+
+    # 1. PROFILA KOPSAVILKUMS
     with st.container(border=True):
         pi1, pi2, pi3, pi4 = st.columns(4)
         pi1.metric("Uzņēmums", S.active_profile)
-        pi2.metric("Plāns", "Premium" if is_premium_user else "Standarts")
+        pi2.metric("Pašreizējais plāns", "Premium" if is_premium_user else "Standarts")
         pi3.metric("Finanšu atskaites", len(fin_reports))
         pi4.metric("Šomēnes PZA", f"{count_pza_uploads_this_month(ws_cfg)} / {MAX_PZA_PER_MONTH}")
 
+    # 2. ABONEMENTS (RĀDA TIKAI ESOŠO PLĀNU; MAIŅA / ATCELŠANA ZEM "REDIĢĒT ABONEMENTU")
+    with st.container(border=True):
+        st.markdown("#### Abonements")
+        cur_tier_price = billing_cfg["prem_mo_eur"] if is_premium_user else billing_cfg["std_mo_eur"]
+        cur_tier_name = "Premium" if is_premium_user else "Standarts"
+        st.markdown(f"**Pašreizējais plāns:** `{cur_tier_name} ({cur_tier_price} €/mēn. ar PVN)`  \n**Statuss:** `{sub_info['label']}`")
+
+        st.write("")
+        s_b1, s_b2, _ = st.columns([1.2, 1.1, 2.2])
+        if s_b1.button("Rediģēt abonementu", key="set_toggle_edit_sub", use_container_width=True):
+            S.set_edit_sub_open = not S.get("set_edit_sub_open", False)
+            st.rerun()
+        if s_b2.button("Skatīt rēķinus →", key="set_goto_invoices", use_container_width=True):
+            S.nav_page = "invoices"
+            st.rerun()
+
+        if S.get("set_edit_sub_open", False):
+            st.markdown("---")
+            ed_c1, ed_c2 = st.columns(2)
+            with ed_c1:
+                if is_premium_user:
+                    st.markdown(f"**Pāriet uz Standarta plānu ({billing_cfg['std_mo_eur']} €/mēn.)**")
+                    st.caption("Pārskats, Scenāriju simulācija, Kontu struktūra, pamata S−TVC noliktava un PDF eksports.")
+                    if billing_cfg["stripe_standard_url"]:
+                        st.link_button(f"Pāriet uz Standarts ({billing_cfg['std_mo_eur']} €/mēn.)", billing_cfg["stripe_standard_url"], use_container_width=True)
+                else:
+                    st.markdown(f"**Pāriet uz Premium plānu ({billing_cfg['prem_mo_eur']} €/mēn.)**")
+                    st.caption("Viss no Standarta + Ventiļi, Investīcijas, ERP/manuālā noliktava, MI Asistents, Virtuālais eksperts un Izmaiņu vēsture.")
+                    if billing_cfg["stripe_premium_url"]:
+                        st.link_button(f"Pāriet uz Premium ({billing_cfg['prem_mo_eur']} €/mēn.)", billing_cfg["stripe_premium_url"], type="primary", use_container_width=True)
+            with ed_c2:
+                st.markdown("**Pārvaldīt karti vai atcelt abonementu**")
+                st.caption("Stripe klientu portālā varat nomainīt maksājumu karti vai atcelt abonementu jebkurā brīdī.")
+                if billing_cfg["stripe_portal_url"]:
+                    st.link_button("Atvērt Stripe pārvaldību / Atcelt", billing_cfg["stripe_portal_url"], use_container_width=True)
+                else:
+                    st.caption(f"Abonementa izmaiņām rakstiet: **{billing_cfg['support_email']}**")
+
+    # 3. UZŅĒMUMA REKVIZĪTI
     with st.container(border=True):
         st.markdown("#### Uzņēmuma rekvizīti")
         b_info_s = ws_cfg.setdefault("billing_info", default_workspace_cfg()["billing_info"])
@@ -5998,34 +5978,93 @@ elif S.nav_page == "settings":
             b_info_s.update({"company_legal_name": s_co.strip(), "reg_no": s_reg.strip(), "vat_no": s_vat.strip(), "address": s_addr.strip(), "contact_name": s_cont.strip(), "email": s_mail.strip()})
             save_workspace_cfg(profile, ws_cfg, force_persist=True)
             update_company_onboarding_status(admin_store, S.active_profile, new_email=s_mail.strip(), new_contact=s_cont.strip())
+            S.company_email, S.company_contact = s_mail.strip(), s_cont.strip()
             st.success("Rekvizīti saglabāti.")
 
+    # 4. FINANŠU GADA SĀKUMS (ATSEVIŠĶA KARTĪTE!)
     with st.container(border=True):
-        st.markdown("#### Abonements un plāna maiņa (ar PVN 21%)")
-        st.markdown(f"**Statuss:** `{sub_info['label']}`")
-        ab1, ab2, ab3 = st.columns(3)
-        if billing_cfg["stripe_standard_url"]:
-            ab1.link_button(f"Standarts ({billing_cfg['std_mo_eur']} €/mēn.)", billing_cfg["stripe_standard_url"], use_container_width=True)
-        if billing_cfg["stripe_premium_url"]:
-            ab2.link_button(f"Pārslēgties uz Premium ({billing_cfg['prem_mo_eur']} €/mēn.)", billing_cfg["stripe_premium_url"], type="primary", use_container_width=True)
-        if billing_cfg["stripe_portal_url"]:
-            ab3.link_button("Pārvaldīt / Rēķini / Atcelt", billing_cfg["stripe_portal_url"], use_container_width=True)
+        st.markdown("#### Finanšu gada sākums")
+        st.caption("Nosaka, kurā datumā uzkrājošie rādītāji pārskatā sāk jaunu finanšu gadu no nulles.")
+        f1, f2, f3 = st.columns([1.0, 1.5, 1.2], vertical_alignment="bottom")
+        new_fy_d = f1.selectbox("Diena", options=list(range(1, 32)), index=int(S.get("fy_start_day", 1)) - 1, key="set_fy_day")
+        new_fy_m = f2.selectbox("Mēnesis", options=list(MONTH_NAMES_LV.keys()), format_func=lambda m: MONTH_NAMES_LV[m], index=list(MONTH_NAMES_LV.keys()).index(int(S.get("fy_start_month", 1))), key="set_fy_month")
+        if f3.button("Saglabāt finanšu gadu", type="primary", use_container_width=True, key="set_save_fy_btn"):
+            S.fy_start_day, S.fy_start_month = int(new_fy_d), int(new_fy_m)
+            ws_cfg["fy_start"] = {"day": int(new_fy_d), "month": int(new_fy_m)}
+            save_workspace_cfg(profile, ws_cfg, force_persist=True)
+            st.success(f"Finanšu gada sākums saglabāts: {new_fy_d}. {MONTH_NAMES_LV[new_fy_m]}.")
 
+    # 5. PAROLES MAIŅA (ATSEVIŠĶA KARTĪTE!)
     with st.container(border=True):
-        st.markdown("#### Finanšu gada sākums un Paroles maiņa")
-        f1, f2 = st.columns(2)
-        S.fy_start_day = f1.selectbox("Diena", options=list(range(1, 32)), index=int(S.get("fy_start_day", 1)) - 1)
-        S.fy_start_month = f2.selectbox("Mēnesis", options=list(MONTH_NAMES_LV.keys()), format_func=lambda m: MONTH_NAMES_LV[m], index=list(MONTH_NAMES_LV.keys()).index(S.get("fy_start_month", 1)))
-        pw1, pw2, pw3 = st.columns([1.5, 1.5, 1], vertical_alignment="bottom")
-        np1, np2 = pw1.text_input("Jaunā parole", type="password", key="set_new_pw1"), pw2.text_input("Atkārtoti", type="password", key="set_new_pw2")
-        if pw3.button("Mainīt paroli", use_container_width=True) and np1.strip() and np1 == np2:
-            cur_c = next((c for c in admin_store.list_all_companies_admin() if c["company_name"] == S.active_profile), {})
-            admin_store.create_or_update_company_admin(company_name=S.active_profile, password=np1.strip(), monthly_limit=10000, is_active=bool(cur_c.get("is_active", True)), notes=str(cur_c.get("notes", "")), reset_usage=False)
-            st.success("Parole nomainīta.")
+        st.markdown("#### Paroles maiņa")
+        pw1, pw2, pw3 = st.columns([1.5, 1.5, 1.1], vertical_alignment="bottom")
+        np1 = pw1.text_input("Jaunā parole (vismaz 6 simboli)", type="password", key="set_new_pw1")
+        np2 = pw2.text_input("Jaunā parole atkārtoti", type="password", key="set_new_pw2")
+        if pw3.button("Mainīt paroli", type="primary", use_container_width=True, key="set_change_pw_btn"):
+            if len(np1.strip()) < 6:
+                st.error("Parolei jābūt vismaz 6 simbolus garai.")
+            elif np1 != np2:
+                st.error("Ievadītās paroles nesakrīt.")
+            else:
+                cur_c = next((c for c in admin_store.list_all_companies_admin() if c["company_name"] == S.active_profile), {})
+                admin_store.create_or_update_company_admin(company_name=S.active_profile, password=np1.strip(), monthly_limit=10000, is_active=bool(cur_c.get("is_active", True)), notes=str(cur_c.get("notes", "")), reset_usage=False)
+                st.success("Parole veiksmīgi nomainīta.")
 
     with st.expander("Juridiskie noteikumi un Privātuma politika (VDAR)"):
         render_legal_documents_tabs()
 
+
+# ==============================================================================
+# POSMS 8: RĒĶINI (JAUNA LAPA ZEM PROFILA — IKMĒNEŠA STRIPE RĒĶINU APSKATE UN LEJUPIELĀDE)
+# ==============================================================================
+elif S.nav_page == "invoices":
+    ih1, ih2 = st.columns([3.8, 1.0], vertical_alignment="center")
+    ih1.subheader(f"Rēķini ({S.active_profile})")
+    ih1.caption("Šeit redzami visi jūsu apmaksātie ikmēneša THRUVIA rēķini ar iespēju tos lejupielādēt PDF formātā grāmatvedībai.")
+    if ih2.button("← Atpakaļ uz Pārskatu", use_container_width=True, key="inv_page_back_ov"):
+        S.nav_page = "overview"
+        st.rerun()
+
+    b_info_i = ws_cfg.get("billing_info", {}) or {}
+    inv_lookup_email = str(b_info_i.get("email") or S.get("company_email") or "").strip()
+
+    top_ic1, top_ic2 = st.columns([2.6, 1.2], vertical_alignment="center")
+    top_ic1.markdown(f"**Rēķinu e-pasts:** `{inv_lookup_email or 'Nav norādīts'}`")
+    if billing_cfg["stripe_portal_url"]:
+        top_ic2.link_button("Atvērt Stripe rēķinu portālu →", billing_cfg["stripe_portal_url"], use_container_width=True)
+
+    invoices_list, inv_err = fetch_stripe_invoices_for_email(inv_lookup_email, billing_cfg["stripe_secret_key"])
+
+    if inv_err == "NO_KEY":
+        with st.container(border=True):
+            st.info(
+                "Automātiska mēnešu rēķinu ielāde šajā lapā kļūs aktīva, tiklīdz Streamlit Secrets būs pievienota Stripe atslēga (`STRIPE_SECRET_KEY`). "
+                "Visus savus rēķinus varat apskatīt un lejupielādēt arī tieši **Stripe rēķinu portālā** augstāk."
+            )
+    elif inv_err:
+        st.warning(inv_err)
+    elif not invoices_list:
+        with st.container(border=True):
+            st.info(
+                f"Ar e-pastu **{inv_lookup_email}** pašlaik vēl nav atrasts neviens Stripe rēķins. "
+                "Tiklīdz būs veikts pirmais abonementa maksājums, rēķini šeit parādīsies automātiski katru mēnesi."
+            )
+    else:
+        for inv in invoices_list:
+            with st.container(border=True):
+                ic1, ic2, ic3, ic4 = st.columns([2.2, 1.0, 0.95, 0.95], vertical_alignment="center")
+                ic1.markdown(f"**Rēķins Nr. {inv['number']}** · `{inv['status']}`")
+                ic1.caption(f"Datums: {inv['date']} | {inv['description']}")
+                ic2.markdown(f"**{fmt_eur_dec(inv['amount_eur'])} {inv['currency']}**")
+                if inv["hosted_url"]:
+                    ic3.link_button("Skatīt", inv["hosted_url"], use_container_width=True)
+                if inv["pdf_url"]:
+                    ic4.link_button("Lejupielādēt PDF", inv["pdf_url"], type="primary", use_container_width=True)
+
+
+# ==============================================================================
+# POSMS 9: IZMAIŅU VĒSTURE (PREMIUM)
+# ==============================================================================
 elif S.nav_page == "audit_log":
     if not is_premium_user:
         st.info(f"**Izmaiņu vēsture** ir pieejama **Premium plānā ({billing_cfg['prem_mo_eur']} €/mēn.)**.")
@@ -6048,6 +6087,10 @@ elif S.nav_page == "audit_log":
         st.download_button("CSV eksports", aud_df.to_csv(index=False).encode("utf-8-sig"), file_name=f"THRUVIA_vesture_{date.today().isoformat()}.csv", mime="text/csv")
         st.dataframe(aud_df, use_container_width=True, hide_index=True)
 
+
+# ==============================================================================
+# POSMS 10: KLIENTU ATBALSTS
+# ==============================================================================
 elif S.nav_page == "support":
     sh1, sh2 = st.columns([3.8, 1.0], vertical_alignment="center")
     sh1.subheader("Klientu atbalsts un saziņa ar izstrādātāju")
