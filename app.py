@@ -5793,7 +5793,7 @@ elif S.nav_page == "simulation":
             return f"{v:.0f}%" if float(v).is_integer() else f"{v:.1f}%"
 
         def _render_compact_sim_editor(group_rows: list[str], key_prefix: str) -> None:
-            nonlocal manual_changed_while_text_present, had_none_cleared
+            global manual_changed_while_text_present, had_none_cleared
             for r_nm in group_rows:
                 S.setdefault(f"sim_pct_{r_nm}", 0.0)
                 S.setdefault(f"sim_eur_{r_nm}", 0.0)
